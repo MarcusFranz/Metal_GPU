@@ -591,10 +591,8 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 
 				applyFramePacingModeIfNeeded();
 
-				// Treat overlay tint as opt-in for now; opaque black overlay values from client state can hide the test source.
-				int effectiveOverlayColor = (uiPixels != null || sceneVertexCount > 0) ? 0 : overlayColor;
 				long submitStartNanos = System.nanoTime();
-				controller.onDrawFrame(effectiveOverlayColor, uiPixels, uiWidth, uiHeight, useStagedUiUpload,
+				controller.onDrawFrame(overlayColor, uiPixels, uiWidth, uiHeight, useStagedUiUpload,
 					sceneTestTriangleEnabled, forceClearOverlayColor,
 				nativeDepthTestEnabled, nativeAlphaPassEnabled, nativeUiKeyBlackCompositeEnabled,
 				nativeHardwareRayTracingEnabled,
