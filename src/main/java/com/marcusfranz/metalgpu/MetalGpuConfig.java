@@ -288,12 +288,12 @@ public interface MetalGpuConfig extends Config
 	@ConfigItem(
 		keyName = "nativeUiKeyBlackCompositeEnabled",
 		name = "UI key-black composite",
-		description = "Treat black UI pixels as transparent over native scene",
+		description = "Fallback/debug toggle: treat black UI pixels as transparent over native scene",
 		hidden = true
 	)
 	default boolean nativeUiKeyBlackCompositeEnabled()
 	{
-		return true;
+		return false;
 	}
 
 	@ConfigItem(
