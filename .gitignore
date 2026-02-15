@@ -1,0 +1,12 @@
+.gradle
+build
+.tmp/
+hs_err_pid*.log
+.idea/
+.project
+.settings/
+.classpath
+nbactions.xml
+nb-configuration.xml
+nbproject/
+.DS_Store
