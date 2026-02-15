@@ -254,6 +254,36 @@ cd /Users/marcus/code/runelite-metal
 
 Done when: dirty zones are tracked and scene swaps are observable in state.
 
+### Chunk 2.3b (75 min) - Stabilize Transition Flicker (Area Change + Plugin Re-enable)
+
+Files:
+
+1. `/Users/marcus/code/runelite-metal/src/main/java/com/marcusfranz/metalgpu/MetalGpuPlugin.java`
+2. `/Users/marcus/code/runelite-metal/src/main/java/com/marcusfranz/metalgpu/MetalGpuConfig.java` (optional hidden tuning toggles)
+
+Why this chunk exists:
+
+1. Runtime logs on `2026-02-15` showed visible transition fallback: `UI-only fallback active (native scene unavailable for current state)` with temporary `sceneVtx=0` and `build=0.0`.
+2. Runtime logs also showed repeated static object cap events during area churn (`Native static object triangle cap reached (120000)`), which can produce object pop/flicker while rebuilding.
+
+Steps:
+
+1. Add a short scene-source grace window for transition states (for example, region load or plugin restart) so we do not immediately drop to UI-only fallback when a valid native scene was available in the previous frames.
+2. Retain and reuse the last valid native scene payload during the grace window only.
+3. Expire gracefully to existing fallback behavior if new scene data does not arrive in time.
+4. Add startup/scene-swap warmup behavior for static-object build budget to reduce one-shot pop-in during region transitions.
+5. Keep all new behavior behind hidden config toggles or narrowly scoped guards so rollback is easy.
+6. Add throttled logs for grace-window entry/exit and warmup budget usage.
+
+Validation:
+
+1. Compile.
+2. Scenario D (teleport/region change): verify reduced visible flicker and fewer abrupt object pops.
+3. Disable + re-enable plugin in-session: verify no strong flash/drop to empty scene during startup handoff.
+4. Confirm fallback still works if scene data remains unavailable beyond grace timeout.
+
+Done when: transition flicker is reduced without removing safety fallback paths.
+
 ### Chunk 2.4 (90 min) - Introduce Zone Cache Container
 
 Files:
@@ -474,16 +504,18 @@ Done when: project has a concrete closure report.
 3. `P0: remove blocking terrain mip wait`
 4. `Parity: add callback probe counters`
 5. `Parity: add zone invalidation tracking`
-6. `Parity: add zone cache and dirty rebuild`
-7. `Parity: dynamic/temp callback path`
-8. `Parity: sorted-no-depth behavior alignment`
-9. `Perf: split opaque/alpha terrain pipelines`
-10. `Perf: private scene vertex upload path`
+6. `Parity: stabilize transition flicker path`
+7. `Parity: add zone cache and dirty rebuild`
+8. `Parity: dynamic/temp callback path`
+9. `Parity: sorted-no-depth behavior alignment`
+10. `Perf: split opaque/alpha terrain pipelines`
+11. `Perf: private scene vertex upload path`
 
 ---
 
 ## Known Uncertainties To Resolve Early
 
-1. Whether non-`draw` DrawCallbacks fire in current takeover mode with `client.setGpuFlags(0)`.
+1. Whether non-`draw` DrawCallbacks require experimental GPU flags in takeover mode (`GPU|ZBUF`) for reliable firing.
 2. Exact native build command in this repo.
 3. Whether atlas mip generation can be safely moved to active frame command buffer without sampling hazards.
+4. Acceptable grace-window duration to hide transition flicker without masking real scene source failures.
