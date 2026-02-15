@@ -1573,10 +1573,11 @@ static bool EnsureUiPipeline(MetalContext *context)
 	pipelineDescriptor.colorAttachments[0].blendingEnabled = YES;
 	pipelineDescriptor.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
 	pipelineDescriptor.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
-	pipelineDescriptor.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-	pipelineDescriptor.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorSourceAlpha;
+	pipelineDescriptor.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+	pipelineDescriptor.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
 	pipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 	pipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+	LogThrottled("INFO", "metalgpu.ui.blend_mode", "UI blend mode configured: srcRGB=One dstRGB=OneMinusSourceAlpha srcA=One dstA=OneMinusSourceAlpha");
 
 	NSError *pipelineError = nil;
 	id<MTLRenderPipelineState> pipelineState = [context->device newRenderPipelineStateWithDescriptor:pipelineDescriptor error:&pipelineError];
