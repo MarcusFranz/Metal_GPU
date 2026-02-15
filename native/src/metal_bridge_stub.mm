@@ -34,6 +34,7 @@ struct MetalContext
 	id<MTLRenderPipelineState> sceneTrianglePipelineState;
 	id<MTLLibrary> sceneTriangleLibrary;
 	id<MTLRenderPipelineState> sceneTerrainPipelineState;
+	id<MTLRenderPipelineState> sceneTerrainDepthWritePipelineState;
 	id<MTLLibrary> sceneTerrainLibrary;
 	id<MTLRenderPipelineState> sceneRayTracingPipelineState;
 	id<MTLLibrary> sceneRayTracingLibrary;
@@ -1749,6 +1750,94 @@ static bool EnsureSceneTerrainPipeline(MetalContext *context)
 	return true;
 }
 
+static bool EnsureSceneTerrainDepthWritePipeline(MetalContext *context)
+{
+	if (context->sceneTerrainDepthWritePipelineState != nil)
+	{
+		return true;
+	}
+
+	if (context->sceneTerrainLibrary == nil)
+	{
+		NSString *source = [NSString stringWithUTF8String:kSceneTerrainShaderSource];
+		NSError *error = nil;
+		id<MTLLibrary> library = [context->device newLibraryWithSource:source options:nil error:&error];
+		if (library == nil)
+		{
+			NSString *reason = (error != nil && error.localizedDescription != nil) ? error.localizedDescription : @"unknown";
+			LogOnce("WARN", &context->sceneTerrainPipelineFailureLogged,
+				"Failed to compile scene terrain library: %s", [reason UTF8String]);
+			return false;
+		}
+		context->sceneTerrainLibrary = library;
+	}
+
+	id<MTLFunction> vertexFunction = [context->sceneTerrainLibrary newFunctionWithName:@"sceneTerrainVertex"];
+	if (vertexFunction == nil)
+	{
+		LogOnce("WARN", &context->sceneTerrainPipelineFailureLogged, "Failed to resolve scene terrain vertex function");
+		return false;
+	}
+
+	id<MTLFunction> fragmentFunction = [context->sceneTerrainLibrary newFunctionWithName:@"sceneTerrainFragment"];
+	if (fragmentFunction == nil)
+	{
+		[vertexFunction release];
+		LogOnce("WARN", &context->sceneTerrainPipelineFailureLogged, "Failed to resolve scene terrain fragment function");
+		return false;
+	}
+
+	MTLVertexDescriptor *vertexDescriptor = [[MTLVertexDescriptor alloc] init];
+	vertexDescriptor.attributes[0].format = MTLVertexFormatFloat3;
+	vertexDescriptor.attributes[0].offset = 0;
+	vertexDescriptor.attributes[0].bufferIndex = 0;
+	vertexDescriptor.attributes[1].format = MTLVertexFormatFloat2;
+	vertexDescriptor.attributes[1].offset = sizeof(float) * 3;
+	vertexDescriptor.attributes[1].bufferIndex = 0;
+	vertexDescriptor.attributes[2].format = MTLVertexFormatFloat;
+	vertexDescriptor.attributes[2].offset = sizeof(float) * 5;
+	vertexDescriptor.attributes[2].bufferIndex = 0;
+	vertexDescriptor.attributes[3].format = MTLVertexFormatFloat;
+	vertexDescriptor.attributes[3].offset = sizeof(float) * 6;
+	vertexDescriptor.attributes[3].bufferIndex = 0;
+	vertexDescriptor.attributes[4].format = MTLVertexFormatFloat4;
+	vertexDescriptor.attributes[4].offset = sizeof(float) * 7;
+	vertexDescriptor.attributes[4].bufferIndex = 0;
+	vertexDescriptor.layouts[0].stride = sizeof(float) * kSceneTerrainVertexFloats;
+	vertexDescriptor.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
+	vertexDescriptor.layouts[0].stepRate = 1;
+
+	MTLRenderPipelineDescriptor *pipelineDescriptor = [[MTLRenderPipelineDescriptor alloc] init];
+	pipelineDescriptor.label = @"MetalGpu Scene Terrain (Depth Writeback)";
+	pipelineDescriptor.vertexFunction = vertexFunction;
+	pipelineDescriptor.fragmentFunction = fragmentFunction;
+	pipelineDescriptor.vertexDescriptor = vertexDescriptor;
+	pipelineDescriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+	pipelineDescriptor.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+	pipelineDescriptor.colorAttachments[0].blendingEnabled = NO;
+	pipelineDescriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+
+	NSError *pipelineError = nil;
+	id<MTLRenderPipelineState> pipelineState =
+		[context->device newRenderPipelineStateWithDescriptor:pipelineDescriptor error:&pipelineError];
+	[pipelineDescriptor release];
+	[vertexDescriptor release];
+	[vertexFunction release];
+	[fragmentFunction release];
+
+	if (pipelineState == nil)
+	{
+		NSString *reason = (pipelineError != nil && pipelineError.localizedDescription != nil)
+			? pipelineError.localizedDescription : @"unknown";
+		LogOnce("WARN", &context->sceneTerrainPipelineFailureLogged,
+			"Failed to create scene terrain depth-write pipeline state: %s", [reason UTF8String]);
+		return false;
+	}
+
+	context->sceneTerrainDepthWritePipelineState = pipelineState;
+	return true;
+}
+
 static bool SupportsHardwareRayTracing(MetalContext *context)
 {
 	if (context == nullptr || context->device == nil)
@@ -2655,7 +2744,7 @@ static bool RenderSceneHardwareRayTracingPass(MetalContext *context, id<MTLRende
 static bool RenderSceneTerrainPass(MetalContext *context, JNIEnv *env, jfloatArray sceneCameraParams,
 	jfloatArray sceneVertices, jint sceneVertexCount,
 	jint sceneTextureSliceCount, bool terrainTexturePrepared,
-	bool depthEnabled, bool alphaPass, bool uploadVertexData, id<MTLRenderCommandEncoder> encoder)
+	bool depthEnabled, bool alphaPass, bool sortedNoDepthDepthWrite, bool uploadVertexData, id<MTLRenderCommandEncoder> encoder)
 {
 	if (context == nullptr || env == nullptr || encoder == nil || sceneVertices == nullptr || sceneVertexCount < 3
 		|| sceneCameraParams == nullptr || !terrainTexturePrepared)
@@ -2723,6 +2812,7 @@ static bool RenderSceneTerrainPass(MetalContext *context, JNIEnv *env, jfloatArr
 	// Camera params slot p3.z carries SORTED_NO_DEPTH dynamic segment start (or <0 when absent).
 	int dynamicVertexStart = (int) sceneCameraParamCopy[13];
 	int dynamicNoDepthVertexStart = (int) sceneCameraParamCopy[14];
+	bool sortedNoDepthDepthWriteEnabled = sortedNoDepthDepthWrite && (((int) sceneCameraParamCopy[15]) != 0);
 	if (dynamicVertexStart < 0 || dynamicVertexStart > sceneVertexCount)
 	{
 		dynamicVertexStart = -1;
@@ -2785,6 +2875,25 @@ static bool RenderSceneTerrainPass(MetalContext *context, JNIEnv *env, jfloatArr
 			[encoder drawPrimitives:MTLPrimitiveTypeTriangle
 				vertexStart:(NSUInteger) dynamicNoDepthVertexStart
 				vertexCount:(NSUInteger) (sceneVertexCount - dynamicNoDepthVertexStart)];
+
+			if (!alphaPass && depthEnabled && sortedNoDepthDepthWriteEnabled)
+			{
+				if (EnsureSceneTerrainDepthWritePipeline(context))
+				{
+					[encoder setRenderPipelineState:context->sceneTerrainDepthWritePipelineState];
+					[encoder setDepthStencilState:depthState];
+					[encoder setCullMode:MTLCullModeNone];
+					[encoder drawPrimitives:MTLPrimitiveTypeTriangle
+						vertexStart:(NSUInteger) dynamicNoDepthVertexStart
+						vertexCount:(NSUInteger) (sceneVertexCount - dynamicNoDepthVertexStart)];
+					[encoder setRenderPipelineState:context->sceneTerrainPipelineState];
+					LogThrottled("INFO", "metalgpu.scene_terrain.no_depth_depth_write",
+						"Sorted-no-depth depth-writeback enabled: vertex range=[%d,%d) depthEnabled=%d",
+						dynamicNoDepthVertexStart,
+						sceneVertexCount,
+						depthEnabled ? 1 : 0);
+				}
+			}
 		}
 	}
 	else
@@ -3017,6 +3126,11 @@ static void DestroyMetalContext(JNIEnv *env, MetalContext *context)
 		[context->sceneTerrainPipelineState release];
 		context->sceneTerrainPipelineState = nil;
 	}
+	if (context->sceneTerrainDepthWritePipelineState != nil)
+	{
+		[context->sceneTerrainDepthWritePipelineState release];
+		context->sceneTerrainDepthWritePipelineState = nil;
+	}
 
 	if (context->sceneTerrainLibrary != nil)
 	{
@@ -3173,6 +3287,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_marcusfranz_metalgpu_backend_metal_M
 	context->sceneTrianglePipelineState = nil;
 	context->sceneTriangleLibrary = nil;
 	context->sceneTerrainPipelineState = nil;
+	context->sceneTerrainDepthWritePipelineState = nil;
 	context->sceneTerrainLibrary = nil;
 	context->sceneRayTracingPipelineState = nil;
 	context->sceneRayTracingLibrary = nil;
@@ -3925,14 +4040,14 @@ extern "C" JNIEXPORT void JNICALL Java_com_marcusfranz_metalgpu_backend_metal_Me
 		jint drawTextureAtlasVersion = hasValidSceneTexturePayload ? sceneTextureAtlasVersion : 0;
 		const bool opaquePassSucceeded = RenderSceneTerrainPass(context, env, sceneCameraParams,
 			sceneVertices, sceneVertexCount,
-			drawTextureSliceCount, terrainTexturePrepared, depthEnabled, false,
+			drawTextureSliceCount, terrainTexturePrepared, depthEnabled, false, true,
 			!sceneVerticesUploadedForFrame, encoder);
 		bool alphaPassSucceeded = true;
 		if (opaquePassSucceeded && alphaPassEnabled)
 		{
 			alphaPassSucceeded = RenderSceneTerrainPass(context, env, sceneCameraParams,
 				sceneVertices, sceneVertexCount,
-				drawTextureSliceCount, terrainTexturePrepared, depthEnabled, true, false, encoder);
+				drawTextureSliceCount, terrainTexturePrepared, depthEnabled, true, true, false, encoder);
 		}
 		if (opaquePassSucceeded)
 		{

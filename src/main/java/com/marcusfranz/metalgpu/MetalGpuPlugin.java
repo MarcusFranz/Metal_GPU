@@ -21,10 +21,12 @@ import com.marcusfranz.metalgpu.backend.RenderBackendException;
 import net.runelite.api.Actor;
 import net.runelite.api.BufferProvider;
 import net.runelite.api.Client;
+import net.runelite.api.MenuAction;
 import net.runelite.api.DecorativeObject;
 import net.runelite.api.DynamicObject;
 import net.runelite.api.GameState;
 import net.runelite.api.GameObject;
+import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.GroundObject;
 import net.runelite.api.Model;
 import net.runelite.api.NPC;
@@ -48,6 +50,7 @@ import net.runelite.client.plugins.PluginInstantiationException;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.PluginManager;
+import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.ui.overlay.OverlayManager;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -186,6 +189,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private boolean loggedSoftwareSceneNotice;
 	private boolean loggedProofOverlayNotice;
 	private boolean loggedSolidColorTestNotice;
+	private boolean loggedStartupEnvOverrides;
 	private long preSceneDrawCallbackCount;
 	private long drawPassCallbackCount;
 	private long drawZoneOpaqueCallbackCount;
@@ -194,7 +198,9 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private long drawDynamicWithFlagCallbackCount;
 	private long drawTempCallbackCount;
 	private long invalidateZoneCallbackCount;
+	private long menuWalkInteractionCount;
 	private long nextSceneStateLogNanos;
+	private int callbackFlags;
 	private int sceneGeneration;
 	private boolean sceneSwapDirtyRebuildRequested;
 	private boolean fullRebuildFallbackUsedThisFrame;
@@ -295,6 +301,9 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		nextSceneTransitionLogNanos = 0L;
 		nextNativeSceneWarmupLogNanos = 0L;
 		nextNativeStaticObjectZoneCacheLogNanos = 0L;
+		loggedStartupEnvOverrides = false;
+		callbackFlags = 0;
+		menuWalkInteractionCount = 0L;
 		dirtyZones.clear();
 		dirtyZoneGeneration.clear();
 		nativeStaticObjectZoneCache.clear();
@@ -402,6 +411,9 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 					loggedSoftwareSceneNotice = false;
 					loggedProofOverlayNotice = false;
 					loggedSolidColorTestNotice = false;
+					loggedStartupEnvOverrides = false;
+					callbackFlags = 0;
+					menuWalkInteractionCount = 0L;
 					nativeTerrainVertexCount = 0;
 					nativeTerrainTextureSlotCache.clear();
 					nativeTerrainTextureSliceCache.clear();
@@ -711,10 +723,13 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				if ((proofOverlayFrameCounter % 120L) == 0L)
 				{
 					logSceneCallbackSummary();
+					String callbackMode = rendererTakeoverActive ? (client.isGpu() ? "callback" : "software-baseline") : "off";
 					log.info("Metal GPU draw heartbeat: frame={} running={} takeover={} overlay=0x{} "
 						+ "drawFps={} drawMs={} presentFps={} presentMs={} "
 						+ "build={} terrainBuild={} objectBuild={} entityBuild={} submit={} native={} scene={} uiUpload={} uiDraw={} "
-						+ "sceneVtx={} terrainTri={} objectTri={} objectModels={} entityTri={} entityModels={} players={} npcs={} texSlices={} cull={}+{} depth={} alpha={} keyBlack={} rt={} pacing={}",
+						+ "sceneVtx={} terrainTri={} objectTri={} objectModels={} entityTri={} entityModels={} players={} npcs={} texSlices={} "
+						+ "cull={}+{} depth={} alpha={} keyBlack={} rt={} callbackMode={} callbackFlags=0x{} walkMoves={}"
+						+ " pacing={}",
 						proofOverlayFrameCounter,
 						running,
 						rendererTakeoverActive,
@@ -747,6 +762,9 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 						nativeAlphaPassEnabled,
 						nativeUiKeyBlackCompositeEnabled,
 						nativeHardwareRayTracingEnabled,
+						callbackMode,
+						Integer.toHexString(callbackFlags),
+						menuWalkInteractionCount,
 						getFramePacingModeLabel());
 				}
 		}
@@ -828,6 +846,22 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		drawTempCallbackCount++;
 	}
 
+	@Subscribe
+	public void onMenuOptionClicked(MenuOptionClicked event)
+	{
+		if (event == null)
+		{
+			return;
+		}
+
+		MenuAction action = event.getMenuAction();
+		String option = event.getMenuOption();
+		if (action == MenuAction.WALK || "Walk here".equalsIgnoreCase(option))
+		{
+			menuWalkInteractionCount++;
+		}
+	}
+
 	@Override
 	public void invalidateZone(Scene scene, int plane, int x)
 	{
@@ -845,7 +879,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		}
 
 		log.info("Metal GPU scene callback summary: frame={} preSceneDraw={} drawPass={} drawZoneOpaque={} "
-			+ "drawZoneAlpha={} drawDynamic={} drawDynamicWithFlags={} drawTemp={} invalidateZone={}",
+			+ "drawZoneAlpha={} drawDynamic={} drawDynamicWithFlags={} drawTemp={} invalidateZone={} walkMoves={}",
 			proofOverlayFrameCounter,
 			preSceneDrawCallbackCount,
 			drawPassCallbackCount,
@@ -854,7 +888,8 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			drawDynamicCallbackCount,
 			drawDynamicWithFlagCallbackCount,
 			drawTempCallbackCount,
-			invalidateZoneCallbackCount);
+			invalidateZoneCallbackCount,
+			menuWalkInteractionCount);
 		log.debug("Metal GPU scene delta state: sceneGeneration={} dirtyZoneCount={} sceneSwapRebuild={}"
 			+ " fullRebuildFallbackThisFrame={}",
 			sceneGeneration,
@@ -870,6 +905,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		drawDynamicWithFlagCallbackCount = 0L;
 		drawTempCallbackCount = 0L;
 		invalidateZoneCallbackCount = 0L;
+		menuWalkInteractionCount = 0L;
 	}
 
 	private void logSceneGeneration()
@@ -1163,6 +1199,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 					{
 						log.info("Renderer takeover forced by RUNELITE_METAL_SOLID_TEST override");
 					}
+					logStartupEnvironmentOverrides();
 						if (rendererTakeoverActive)
 						{
 							takeoverCanvas = canvas;
@@ -1175,12 +1212,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 							controller.onPresentationMode(startupPacingMode == MetalFramePacingMode.FOLLOW_DISPLAY);
 							appliedFramePacingMode = startupPacingMode;
 							log.info("Presentation pacing initialized: {}", startupPacingMode);
-							int experimentalGpuCallbackFlags = isExperimentalGpuCallbackFlagsEnabled()
+							callbackFlags = isExperimentalGpuCallbackFlagsEnabled()
 								? (DrawCallbacks.GPU | DrawCallbacks.ZBUF)
 								: 0;
 							log.info("Metal GPU callback flags mode: enabled={} callbackFlags=0x{}",
-								experimentalGpuCallbackFlags != 0,
-								Integer.toHexString(experimentalGpuCallbackFlags));
+								callbackFlags != 0,
+								Integer.toHexString(callbackFlags));
 							if (isSoftwareSceneBaselineEnabled())
 							{
 							// Keep default RuneLite software scene rendering active.
@@ -1199,7 +1236,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 									// frame presentation via DrawCallbacks.draw() without forcing GPU flags.
 									takeoverCanvas.setIgnoreRepaint(false);
 									client.setDrawCallbacks(this);
-									client.setGpuFlags(experimentalGpuCallbackFlags);
+									client.setGpuFlags(callbackFlags);
 									client.setUnlockedFps(false);
 									client.setUnlockedFpsTarget(0);
 									client.resizeCanvas();
@@ -4783,7 +4820,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		nativeSceneCameraParams[12] = NATIVE_SCENE_DEPTH_SCALE;
 		nativeSceneCameraParams[13] = nativeSceneDynamicVertexStart;
 		nativeSceneCameraParams[14] = nativeSceneDynamicNoDepthVertexStart;
-		nativeSceneCameraParams[15] = 0f;
+		nativeSceneCameraParams[15] = isNativeSortedNoDepthDepthWritebackEnabled() ? 1f : 0f;
 		return nativeSceneCameraParams;
 	}
 
@@ -5750,6 +5787,32 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			return max;
 		}
 		return value;
+	}
+
+	private void logStartupEnvironmentOverrides()
+	{
+		if (loggedStartupEnvOverrides)
+		{
+			return;
+		}
+
+		log.info("Metal GPU startup env overrides: {}={}, {}={}",
+			"RUNELITE_METAL_EXPERIMENTAL_GPU_FLAGS",
+			describeEnvOverride("RUNELITE_METAL_EXPERIMENTAL_GPU_FLAGS"),
+			"RUNELITE_METAL_FORCE_FRONTMOST",
+			describeEnvOverride("RUNELITE_METAL_FORCE_FRONTMOST"));
+		loggedStartupEnvOverrides = true;
+	}
+
+	private static String describeEnvOverride(String variableName)
+	{
+		String value = System.getenv(variableName);
+		return (value == null || value.trim().isEmpty()) ? "unset" : value;
+	}
+
+	private boolean isNativeSortedNoDepthDepthWritebackEnabled()
+	{
+		return config.nativeSortedNoDepthDepthWritebackEnabled();
 	}
 
 	private static int nextSolidColorTestColor(long frameCounter)

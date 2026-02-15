@@ -364,6 +364,17 @@ public interface MetalGpuConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "nativeSortedNoDepthDepthWritebackEnabled",
+		name = "Native sorted-no-depth depth writeback",
+		description = "Enable depth-only second pass for SORTED_NO_DEPTH dynamic geometry to match upstream sorted behavior",
+		hidden = true
+	)
+	default boolean nativeSortedNoDepthDepthWritebackEnabled()
+	{
+		return true;
+	}
+
+	@ConfigItem(
 		keyName = "experimentalGpuCallbackFlagsEnabled",
 		name = "Experimental GPU callback flags",
 		description = "Experimental: enable GPU/ZBUF callback flags during native callback passthrough",
