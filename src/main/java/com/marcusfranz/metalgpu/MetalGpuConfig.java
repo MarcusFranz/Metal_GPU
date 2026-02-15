@@ -309,6 +309,17 @@ public interface MetalGpuConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "nativeStaticObjectZoneCacheFullRebuildEnabled",
+		name = "Native zone cache full rebuild",
+		description = "Force static-object full rebuild for safety instead of zone cache reuse",
+		hidden = true
+	)
+	default boolean nativeStaticObjectZoneCacheFullRebuildEnabled()
+	{
+		return false;
+	}
+
+	@ConfigItem(
 		keyName = "nativeHardwareRayTracingEnabled",
 		name = "Hardware ray tracing (debug)",
 		description = "Experimental debug view: replaces raster shading with hardware RT hit visualization",
