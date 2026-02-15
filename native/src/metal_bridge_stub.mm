@@ -2045,10 +2045,11 @@ static bool ValidateSceneTextureAtlasPayload(JNIEnv *env, jintArray sceneTexture
 	return (long long) arrayLength >= requiredPixels;
 }
 
-static bool UploadSceneTerrainTextureAtlas(MetalContext *context, JNIEnv *env,
+static bool UploadSceneTerrainTextureAtlas(MetalContext *context, JNIEnv *env, id<MTLCommandBuffer> commandBuffer,
 	jintArray sceneTextureAtlasPixels, jint sceneTextureSliceCount)
 {
-	if (context == nullptr || env == nullptr || sceneTextureAtlasPixels == nullptr || sceneTextureSliceCount < 1)
+	if (context == nullptr || env == nullptr || commandBuffer == nil || sceneTextureAtlasPixels == nullptr
+		|| sceneTextureSliceCount < 1)
 	{
 		return false;
 	}
@@ -2096,20 +2097,63 @@ static bool UploadSceneTerrainTextureAtlas(MetalContext *context, JNIEnv *env,
 	env->ReleasePrimitiveArrayCritical(sceneTextureAtlasPixels, atlasPixels, JNI_ABORT);
 
 	// Generate mipmaps so repeating textured surfaces match RuneLite's stable minification behavior.
-	id<MTLCommandBuffer> blitCommandBuffer = [context->commandQueue commandBuffer];
-	if (blitCommandBuffer != nil)
+	id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+	if (blit != nil)
 	{
-		id<MTLBlitCommandEncoder> blit = [blitCommandBuffer blitCommandEncoder];
-		if (blit != nil)
-		{
-			[blit generateMipmapsForTexture:context->sceneTerrainTextureArray];
-			[blit endEncoding];
-			// TODO(1.4): Encode terrain atlas mipmaps into the active frame command buffer to avoid blocking.
-			[blitCommandBuffer commit];
-			[blitCommandBuffer waitUntilCompleted];
-		}
+		[blit generateMipmapsForTexture:context->sceneTerrainTextureArray];
+		[blit endEncoding];
 	}
+	else
+	{
+		LogThrottled("WARN", "metalgpu.scene_terrain.mipmap_encoder_unavailable",
+			"Failed to create terrain mipmap blit encoder; using base mip level only");
+	}
+
 	return true;
+}
+
+static bool PrepareSceneTerrainTextureAtlas(MetalContext *context, JNIEnv *env, id<MTLCommandBuffer> commandBuffer,
+	jintArray sceneTextureAtlasPixels, jint sceneTextureSliceCount, jint sceneTextureAtlasVersion, jint *preparedSliceCount)
+{
+	if (context == nullptr || env == nullptr)
+	{
+		return false;
+	}
+
+	jint clampedSliceCount = sceneTextureSliceCount;
+	if (clampedSliceCount < 1)
+	{
+		clampedSliceCount = 1;
+	}
+	if (clampedSliceCount > (jint) kSceneTerrainMaxTextureSlices)
+	{
+		clampedSliceCount = (jint) kSceneTerrainMaxTextureSlices;
+	}
+	if (preparedSliceCount != nullptr)
+	{
+		*preparedSliceCount = clampedSliceCount;
+	}
+
+	const bool hasTexturePayload = (sceneTextureAtlasPixels != nullptr && sceneTextureSliceCount > 0);
+	if (hasTexturePayload)
+	{
+		const bool textureAtlasAlreadyUploaded =
+			(context->sceneTerrainTextureArray != nil)
+			&& (context->sceneTerrainTextureSliceCount == clampedSliceCount)
+			&& (context->sceneTerrainTextureAtlasVersion == sceneTextureAtlasVersion);
+		if (!textureAtlasAlreadyUploaded &&
+			!UploadSceneTerrainTextureAtlas(context, env, commandBuffer, sceneTextureAtlasPixels, sceneTextureSliceCount))
+		{
+			return false;
+		}
+		if (!textureAtlasAlreadyUploaded)
+		{
+			context->sceneTerrainTextureAtlasVersion = sceneTextureAtlasVersion;
+		}
+		return true;
+	}
+
+	return EnsureSceneTerrainTextureArray(context, (NSUInteger) clampedSliceCount);
 }
 
 static bool EnsureSceneTerrainVertexBuffer(MetalContext *context, NSUInteger requiredBytes)
@@ -2629,11 +2673,11 @@ static bool RenderSceneHardwareRayTracingPass(MetalContext *context, id<MTLRende
 
 static bool RenderSceneTerrainPass(MetalContext *context, JNIEnv *env, jfloatArray sceneCameraParams,
 	jfloatArray sceneVertices, jint sceneVertexCount,
-	jintArray sceneTextureAtlasPixels, jint sceneTextureSliceCount, jint sceneTextureAtlasVersion,
+	jint sceneTextureSliceCount, bool terrainTexturePrepared,
 	bool depthEnabled, bool alphaPass, bool uploadVertexData, id<MTLRenderCommandEncoder> encoder)
 {
 	if (context == nullptr || env == nullptr || encoder == nil || sceneVertices == nullptr || sceneVertexCount < 3
-		|| sceneCameraParams == nullptr)
+		|| sceneCameraParams == nullptr || !terrainTexturePrepared)
 	{
 		return false;
 	}
@@ -2659,26 +2703,7 @@ static bool RenderSceneTerrainPass(MetalContext *context, JNIEnv *env, jfloatArr
 		clampedSliceCount = (jint) kSceneTerrainMaxTextureSlices;
 	}
 
-	const bool hasTexturePayload = (sceneTextureAtlasPixels != nullptr && sceneTextureSliceCount > 0);
-	if (hasTexturePayload)
-	{
-		const bool textureAtlasAlreadyUploaded =
-			(context->sceneTerrainTextureArray != nil)
-			&& (context->sceneTerrainTextureSliceCount == clampedSliceCount)
-			&& (context->sceneTerrainTextureAtlasVersion == sceneTextureAtlasVersion);
-		if (!textureAtlasAlreadyUploaded &&
-			!UploadSceneTerrainTextureAtlas(context, env, sceneTextureAtlasPixels, sceneTextureSliceCount))
-		{
-			LogThrottled("WARN", "metalgpu.scene_terrain.texture_atlas_upload_failed",
-				"Failed to upload terrain texture atlas (slices=%d)", sceneTextureSliceCount);
-			return false;
-		}
-		if (!textureAtlasAlreadyUploaded)
-		{
-			context->sceneTerrainTextureAtlasVersion = sceneTextureAtlasVersion;
-		}
-	}
-	else if (!EnsureSceneTerrainTextureArray(context, (NSUInteger) clampedSliceCount))
+	if (!EnsureSceneTerrainTextureArray(context, (NSUInteger) clampedSliceCount))
 	{
 		return false;
 	}
@@ -3825,6 +3850,20 @@ extern "C" JNIEXPORT void JNICALL Java_com_marcusfranz_metalgpu_backend_metal_Me
 	const bool drawSceneHardwareRayTracing = hardwareRayTracingReady;
 	const bool drawSceneTerrain = hasValidScenePayload && hasValidSceneCameraPayload && !drawSceneHardwareRayTracing;
 	const bool drawUi = hasValidUiPayload;
+	jint drawTextureSliceCount = hasValidSceneTexturePayload ? sceneTextureSliceCount : 1;
+	jintArray drawTextureAtlasPixels = hasValidSceneTexturePayload ? sceneTextureAtlasPixels : nullptr;
+	jint drawTextureAtlasVersion = hasValidSceneTexturePayload ? sceneTextureAtlasVersion : 0;
+	bool terrainTexturePrepared = true;
+	if (drawSceneTerrain)
+	{
+		terrainTexturePrepared = PrepareSceneTerrainTextureAtlas(context, env, commandBuffer, drawTextureAtlasPixels,
+			drawTextureSliceCount, drawTextureAtlasVersion, &drawTextureSliceCount);
+		if (!terrainTexturePrepared)
+		{
+			LogThrottled("WARN", "metalgpu.scene_terrain.texture_prepare_failed",
+				"Scene terrain texture atlas preparation failed; falling back to terrain diagnostics");
+		}
+	}
 	const bool forceClear = (forceClearOverlayColor == JNI_TRUE);
 	const bool depthTestEnabled = (nativeDepthTestEnabled == JNI_TRUE);
 	const bool alphaPassEnabled = (nativeAlphaPassEnabled == JNI_TRUE);
@@ -3905,14 +3944,14 @@ extern "C" JNIEXPORT void JNICALL Java_com_marcusfranz_metalgpu_backend_metal_Me
 		jint drawTextureAtlasVersion = hasValidSceneTexturePayload ? sceneTextureAtlasVersion : 0;
 		const bool opaquePassSucceeded = RenderSceneTerrainPass(context, env, sceneCameraParams,
 			sceneVertices, sceneVertexCount,
-			drawTextureAtlasPixels, drawTextureSliceCount, drawTextureAtlasVersion, depthEnabled, false,
+			drawTextureSliceCount, terrainTexturePrepared, depthEnabled, false,
 			!sceneVerticesUploadedForFrame, encoder);
 		bool alphaPassSucceeded = true;
 		if (opaquePassSucceeded && alphaPassEnabled)
 		{
 			alphaPassSucceeded = RenderSceneTerrainPass(context, env, sceneCameraParams,
 				sceneVertices, sceneVertexCount,
-				drawTextureAtlasPixels, drawTextureSliceCount, drawTextureAtlasVersion, depthEnabled, true, false, encoder);
+				drawTextureSliceCount, terrainTexturePrepared, depthEnabled, true, false, encoder);
 		}
 		if (opaquePassSucceeded)
 		{
