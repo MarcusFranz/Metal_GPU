@@ -9,6 +9,7 @@ import java.awt.Window;
 import java.awt.geom.AffineTransform;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -97,6 +98,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private static final int MIN_DYNAMIC_ENTITY_TRIANGLES_PER_FRAME = 5000;
 	private static final int MAX_DYNAMIC_ENTITY_TRIANGLES_PER_FRAME = 200000;
 	private static final int CALLBACK_SUMMARY_LOG_INTERVAL_FRAMES = 120;
+	private static final long SCENE_STATE_LOG_THROTTLE_NS = TimeUnit.SECONDS.toNanos(5);
 	private static final int TERRAIN_TEXTURE_SLICE_SIZE = 64;
 	private static final int MAX_TERRAIN_TEXTURE_SLOTS = 128;
 	private static final float NATIVE_LIGHT_DIR_X = -0.33f;
@@ -191,6 +193,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private long drawDynamicWithFlagCallbackCount;
 	private long drawTempCallbackCount;
 	private long invalidateZoneCallbackCount;
+	private long nextSceneStateLogNanos;
+	private int sceneGeneration;
+	private boolean sceneSwapDirtyRebuildRequested;
+	private boolean fullRebuildFallbackUsedThisFrame;
+	private final Set<Long> dirtyZones = new HashSet<>();
+	private final HashMap<Long, Integer> dirtyZoneGeneration = new HashMap<>();
 	private long nextTerrainPreviewLogNanos;
 	private long proofOverlayFrameCounter;
 	private int[] terrainPreviewPixels = new int[Perspective.SCENE_SIZE * Perspective.SCENE_SIZE];
@@ -269,6 +277,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		startupRequested = true;
 		startupStartNanos = System.nanoTime();
 		nextStartupRetryLogNanos = 0L;
+		sceneGeneration = 0;
+		nextSceneStateLogNanos = 0L;
+		dirtyZones.clear();
+		dirtyZoneGeneration.clear();
+		sceneSwapDirtyRebuildRequested = false;
+		fullRebuildFallbackUsedThisFrame = false;
 		clientThread.invoke(this::scheduleStartupAttempt);
 	}
 
@@ -327,6 +341,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 					perfSceneObjectTriangleCount = 0;
 					perfSceneObjectModelCount = 0;
 					perfSceneTextureSliceCount = 0;
+					sceneGeneration = 0;
+					nextSceneStateLogNanos = 0L;
+					dirtyZones.clear();
+					dirtyZoneGeneration.clear();
+					sceneSwapDirtyRebuildRequested = false;
+					fullRebuildFallbackUsedThisFrame = false;
 				appliedFramePacingMode = null;
 				suppressedFrameErrors = 0;
 				loggedFirstDraw = false;
@@ -371,6 +391,8 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			log.info("Metal GPU first draw callback fired (overlayColor=0x{})", Integer.toHexString(overlayColor));
 		}
 		updatePerformanceMetrics();
+		fullRebuildFallbackUsedThisFrame = true;
+		sceneSwapDirtyRebuildRequested = false;
 		long sourceBuildStartNanos = System.nanoTime();
 		proofOverlayFrameCounter++;
 		enforceConflictingPluginShutdown();
@@ -678,7 +700,13 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	@Override
 	public void swapScene(Scene scene)
 	{
-		// Scene swap will be handled by backend integration in later milestones.
+		sceneGeneration++;
+		sceneSwapDirtyRebuildRequested = true;
+		dirtyZones.clear();
+		dirtyZoneGeneration.clear();
+		fullRebuildFallbackUsedThisFrame = true;
+
+		logSceneGeneration();
 	}
 
 	@Override
@@ -730,6 +758,10 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	public void invalidateZone(Scene scene, int plane, int x)
 	{
 		invalidateZoneCallbackCount++;
+		long zoneKey = makeZoneKey(scene, plane, x);
+		dirtyZones.add(zoneKey);
+		dirtyZoneGeneration.put(zoneKey, sceneGeneration);
+		fullRebuildFallbackUsedThisFrame = true;
 	}
 
 	private void logSceneCallbackSummary()
@@ -750,6 +782,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			drawDynamicWithFlagCallbackCount,
 			drawTempCallbackCount,
 			invalidateZoneCallbackCount);
+		log.debug("Metal GPU scene delta state: sceneGeneration={} dirtyZoneCount={} sceneSwapRebuild={}"
+			+ " fullRebuildFallbackThisFrame={}",
+			sceneGeneration,
+			dirtyZones.size(),
+			sceneSwapDirtyRebuildRequested,
+			fullRebuildFallbackUsedThisFrame);
 
 		preSceneDrawCallbackCount = 0L;
 		drawPassCallbackCount = 0L;
@@ -759,6 +797,36 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		drawDynamicWithFlagCallbackCount = 0L;
 		drawTempCallbackCount = 0L;
 		invalidateZoneCallbackCount = 0L;
+	}
+
+	private void logSceneGeneration()
+	{
+		if (!log.isDebugEnabled())
+		{
+			return;
+		}
+
+		long now = System.nanoTime();
+		if (now < nextSceneStateLogNanos)
+		{
+			return;
+		}
+
+		log.debug("Metal GPU scene swap detected; sceneGeneration={} sceneSwapDirtyRebuildRequested={}",
+			sceneGeneration,
+			sceneSwapDirtyRebuildRequested);
+		nextSceneStateLogNanos = now + SCENE_STATE_LOG_THROTTLE_NS;
+	}
+
+	private static long makeZoneKey(Scene scene, int plane, int packedZoneCoordinate)
+	{
+		int worldViewId = scene == null ? 0 : scene.getWorldViewId();
+		int zoneX = packedZoneCoordinate & 0x7F;
+		int zoneZ = (packedZoneCoordinate >>> 7) & 0x7F;
+		return ((long) (worldViewId & 0xFFFFF) << 43)
+			| ((long) (plane & 0x7) << 40)
+			| ((long) (zoneX & 0x7FFFF) << 20)
+			| (zoneZ & 0xFFFFF);
 	}
 
 	@Provides
