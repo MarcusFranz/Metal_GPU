@@ -253,6 +253,62 @@ public interface MetalGpuConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "nativeSceneTransitionGraceEnabled",
+		name = "Native scene transition grace",
+		description = "Reuse last valid native scene for a short transition window in transient states",
+		hidden = true
+	)
+	default boolean nativeSceneTransitionGraceEnabled()
+	{
+		return true;
+	}
+
+	@Range(
+		min = 0,
+		max = 2000
+	)
+	@ConfigItem(
+		keyName = "nativeSceneTransitionGraceMs",
+		name = "Native scene transition grace (ms)",
+		description = "Grace-window duration for transient state rebuild gaps",
+		hidden = true
+	)
+	default int nativeSceneTransitionGraceMs()
+	{
+		return 350;
+	}
+
+	@Range(
+		min = 0,
+		max = 600
+	)
+	@ConfigItem(
+		keyName = "nativeSceneWarmupFrames",
+		name = "Native scene warmup frames",
+		description = "Number of frames to keep static-object budget boosted after startup or scene swap",
+		hidden = true
+	)
+	default int nativeSceneWarmupFrames()
+	{
+		return 120;
+	}
+
+	@Range(
+		min = 100,
+		max = 300
+	)
+	@ConfigItem(
+		keyName = "nativeSceneWarmupStaticBudgetMultiplierPercent",
+		name = "Native scene warmup static budget multiplier (%)",
+		description = "Multiply static object triangle budget by this percent during warmup",
+		hidden = true
+	)
+	default int nativeSceneWarmupStaticBudgetMultiplierPercent()
+	{
+		return 150;
+	}
+
+	@ConfigItem(
 		keyName = "nativeHardwareRayTracingEnabled",
 		name = "Hardware ray tracing (debug)",
 		description = "Experimental debug view: replaces raster shading with hardware RT hit visualization",

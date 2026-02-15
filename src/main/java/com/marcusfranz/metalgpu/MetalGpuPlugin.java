@@ -197,8 +197,14 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private int sceneGeneration;
 	private boolean sceneSwapDirtyRebuildRequested;
 	private boolean fullRebuildFallbackUsedThisFrame;
+	private long lastNativeScenePayloadNanos;
+	private boolean hasNativeScenePayload;
+	private int nativeSceneWarmupFramesRemaining;
+	private boolean nativeSceneTransitionGraceActive;
 	private final Set<Long> dirtyZones = new HashSet<>();
 	private final HashMap<Long, Integer> dirtyZoneGeneration = new HashMap<>();
+	private long nextSceneTransitionLogNanos;
+	private long nextNativeSceneWarmupLogNanos;
 	private long nextTerrainPreviewLogNanos;
 	private long proofOverlayFrameCounter;
 	private int[] terrainPreviewPixels = new int[Perspective.SCENE_SIZE * Perspective.SCENE_SIZE];
@@ -279,10 +285,16 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		nextStartupRetryLogNanos = 0L;
 		sceneGeneration = 0;
 		nextSceneStateLogNanos = 0L;
+		nextSceneTransitionLogNanos = 0L;
+		nextNativeSceneWarmupLogNanos = 0L;
 		dirtyZones.clear();
 		dirtyZoneGeneration.clear();
 		sceneSwapDirtyRebuildRequested = false;
 		fullRebuildFallbackUsedThisFrame = false;
+		hasNativeScenePayload = false;
+		lastNativeScenePayloadNanos = 0L;
+		nativeSceneWarmupFramesRemaining = 0;
+		nativeSceneTransitionGraceActive = false;
 		clientThread.invoke(this::scheduleStartupAttempt);
 	}
 
@@ -343,10 +355,16 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 					perfSceneTextureSliceCount = 0;
 					sceneGeneration = 0;
 					nextSceneStateLogNanos = 0L;
+					nextSceneTransitionLogNanos = 0L;
+					nextNativeSceneWarmupLogNanos = 0L;
 					dirtyZones.clear();
 					dirtyZoneGeneration.clear();
 					sceneSwapDirtyRebuildRequested = false;
 					fullRebuildFallbackUsedThisFrame = false;
+					hasNativeScenePayload = false;
+					lastNativeScenePayloadNanos = 0L;
+					nativeSceneWarmupFramesRemaining = 0;
+					nativeSceneTransitionGraceActive = false;
 				appliedFramePacingMode = null;
 				suppressedFrameErrors = 0;
 				loggedFirstDraw = false;
@@ -391,6 +409,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			log.info("Metal GPU first draw callback fired (overlayColor=0x{})", Integer.toHexString(overlayColor));
 		}
 		updatePerformanceMetrics();
+		tickNativeSceneWarmup();
 		fullRebuildFallbackUsedThisFrame = true;
 		sceneSwapDirtyRebuildRequested = false;
 		long sourceBuildStartNanos = System.nanoTime();
@@ -410,13 +429,14 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		int sceneTextureAtlasVersion = 0;
 		boolean softwareSceneBaselineEnabled = rendererTakeoverActive && isSoftwareSceneBaselineEnabled();
 		boolean nativeTerrainGameStateEligible = isNativeTerrainGameStateEligible();
+		boolean nativeSceneTransitionGraceActive = isNativeSceneTransitionGraceWindowActive();
 		boolean terrainPreviewEnabled = rendererTakeoverActive
 			&& config.terrainPreviewEnabled()
 			&& nativeTerrainGameStateEligible
 			&& !softwareSceneBaselineEnabled;
 		boolean nativeTerrainSceneEnabled = rendererTakeoverActive
 			&& config.nativeTerrainSceneEnabled()
-			&& nativeTerrainGameStateEligible
+			&& (nativeTerrainGameStateEligible || nativeSceneTransitionGraceActive)
 			&& !softwareSceneBaselineEnabled;
 		boolean useStagedUiUpload = false;
 		boolean sceneTestTriangleEnabled = config.sceneTestTriangleEnabled();
@@ -484,7 +504,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				log.info("Proof overlay test source active: {}x{}", uiWidth, uiHeight);
 			}
 		}
-		else if (nativeTerrainSceneEnabled && buildNativeTerrainSceneMesh())
+		else if (nativeTerrainSceneEnabled && nativeTerrainGameStateEligible && buildNativeTerrainSceneMesh())
 		{
 			sceneVertices = nativeTerrainVertices;
 			sceneCameraParams = buildNativeSceneCameraParams(metrics);
@@ -515,6 +535,39 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			{
 				loggedNativeTerrainNotice = true;
 				log.info("Native terrain scene active: vertexCount={}", sceneVertexCount);
+			}
+		}
+		else if (nativeTerrainSceneEnabled && nativeSceneTransitionGraceActive && hasNativeScenePayload && nativeTerrainVertexCount > 0)
+		{
+			sceneVertices = nativeTerrainVertices;
+			sceneCameraParams = buildNativeSceneCameraParams(metrics);
+			sceneVertexCount = nativeTerrainVertexCount;
+			if (isNativeTextureSamplingEnabled())
+			{
+				sceneTextureAtlasPixels = nativeTerrainTextureAtlasPixels;
+				sceneTextureSliceCount = nativeTerrainTextureSliceCount;
+				sceneTextureAtlasVersion = nativeTerrainTextureAtlasVersion;
+			}
+			sceneTestTriangleEnabled = false;
+			if (config.uiBlitEnabled() && buildSoftwareSceneFrame())
+			{
+				uiPixels = softwareScenePixels;
+				uiWidth = softwareSceneWidth;
+				uiHeight = softwareSceneHeight;
+				useStagedUiUpload = config.useStagedUiUpload();
+				logUiSampleOnce(uiPixels, uiWidth, uiHeight, overlayColor);
+				logTerrainPreviewMessage(String.format(
+					"Native terrain scene transition grace reused payload: BufferProvider %dx%d",
+					uiWidth, uiHeight));
+				if (!loggedNativeTerrainNotice)
+				{
+					loggedNativeTerrainNotice = true;
+					log.info("Native terrain scene active: vertexCount={} (grace reused)", sceneVertexCount);
+				}
+			}
+			else if (config.uiBlitEnabled())
+			{
+				logTerrainPreviewMessage("Native terrain transition grace active but UI composition payload unavailable");
 			}
 		}
 		else if (terrainPreviewEnabled)
@@ -705,6 +758,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		dirtyZones.clear();
 		dirtyZoneGeneration.clear();
 		fullRebuildFallbackUsedThisFrame = true;
+		armNativeSceneWarmup("swapScene");
 
 		logSceneGeneration();
 	}
@@ -816,6 +870,159 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			sceneGeneration,
 			sceneSwapDirtyRebuildRequested);
 		nextSceneStateLogNanos = now + SCENE_STATE_LOG_THROTTLE_NS;
+	}
+
+	private void armNativeSceneWarmup(String reason)
+	{
+		if (reason == null)
+		{
+			reason = "unknown";
+		}
+
+		nativeSceneWarmupFramesRemaining = getNativeSceneWarmupFrameLimit();
+		if (nativeSceneWarmupFramesRemaining > 0 && log.isDebugEnabled())
+		{
+			nextNativeSceneWarmupLogNanos = 0L;
+			log.debug("Native scene warmup armed (reason={}) for {} frames",
+				reason,
+				nativeSceneWarmupFramesRemaining);
+		}
+	}
+
+	private void tickNativeSceneWarmup()
+	{
+		if (nativeSceneWarmupFramesRemaining <= 0)
+		{
+			return;
+		}
+
+		nativeSceneWarmupFramesRemaining--;
+		if (!log.isDebugEnabled())
+		{
+			return;
+		}
+
+		long now = System.nanoTime();
+		if (nativeSceneWarmupFramesRemaining == 0)
+		{
+			log.debug("Native scene warmup expired; static-object budget returns to configured value");
+			nextNativeSceneWarmupLogNanos = now + SCENE_STATE_LOG_THROTTLE_NS;
+			return;
+		}
+
+		if (now < nextNativeSceneWarmupLogNanos)
+		{
+			return;
+		}
+
+		int configuredBudget = getStaticObjectTriangleBudget();
+		log.debug("Native scene warmup active: framesRemaining={} effectiveStaticObjectBudget={}",
+			nativeSceneWarmupFramesRemaining,
+			configuredBudget);
+		nextNativeSceneWarmupLogNanos = now + SCENE_STATE_LOG_THROTTLE_NS;
+	}
+
+	private boolean isNativeSceneTransitionGraceWindowActive()
+	{
+		if (!config.nativeSceneTransitionGraceEnabled())
+		{
+			if (nativeSceneTransitionGraceActive)
+			{
+				nativeSceneTransitionGraceActive = false;
+			}
+			return false;
+		}
+		if (isLoginScreenState())
+		{
+			if (nativeSceneTransitionGraceActive)
+			{
+				nativeSceneTransitionGraceActive = false;
+			}
+			return false;
+		}
+		if (!isNativeSceneTransitionState())
+		{
+			if (nativeSceneTransitionGraceActive)
+			{
+				logTransitionGraceState(false, System.nanoTime(), 0L);
+			}
+			return false;
+		}
+		if (!hasNativeScenePayload)
+		{
+			return false;
+		}
+
+		long now = System.nanoTime();
+		int graceMs = getNativeSceneTransitionGraceMs();
+		if (graceMs <= 0)
+		{
+			return false;
+		}
+
+		long graceNanos = TimeUnit.MILLISECONDS.toNanos(graceMs);
+		long payloadAgeNanos = now - lastNativeScenePayloadNanos;
+		boolean active = payloadAgeNanos >= 0 && payloadAgeNanos <= graceNanos;
+		logTransitionGraceState(active, now, graceNanos - payloadAgeNanos);
+		return active;
+	}
+
+	private void logTransitionGraceState(boolean active, long now, long remainingGraceNanos)
+	{
+		if (!log.isDebugEnabled())
+		{
+			return;
+		}
+
+		if (active == nativeSceneTransitionGraceActive)
+		{
+			if (!active)
+			{
+				return;
+			}
+
+			if (now < nextSceneTransitionLogNanos)
+			{
+				return;
+			}
+
+			log.debug("Native scene transition grace active: payloadAgeMs={} remainingMs={} vertexCount={} warmupFramesRemaining={}",
+				TimeUnit.NANOSECONDS.toMillis(now - lastNativeScenePayloadNanos),
+				TimeUnit.NANOSECONDS.toMillis(Math.max(0L, remainingGraceNanos)),
+				nativeTerrainVertexCount,
+				nativeSceneWarmupFramesRemaining);
+			nextSceneTransitionLogNanos = now + SCENE_STATE_LOG_THROTTLE_NS;
+			return;
+		}
+
+		nativeSceneTransitionGraceActive = active;
+		nextSceneTransitionLogNanos = now + SCENE_STATE_LOG_THROTTLE_NS;
+
+		if (active)
+		{
+			log.debug("Native scene transition grace started: payloadAgeMs={} remainingMs={} vertexCount={}",
+				TimeUnit.NANOSECONDS.toMillis(now - lastNativeScenePayloadNanos),
+				TimeUnit.NANOSECONDS.toMillis(Math.max(0L, remainingGraceNanos)),
+				nativeTerrainVertexCount);
+		}
+		else
+		{
+			log.debug("Native scene transition grace expired: payloadAgeMs={} payloadValid={}",
+				TimeUnit.NANOSECONDS.toMillis(now - lastNativeScenePayloadNanos),
+				hasNativeScenePayload);
+		}
+	}
+
+	private boolean isNativeSceneTransitionState()
+	{
+		GameState gameState = client.getGameState();
+		return gameState == GameState.LOADING || gameState == GameState.HOPPING || gameState == GameState.CONNECTION_LOST;
+	}
+
+	private boolean isLoginScreenState()
+	{
+		GameState gameState = client.getGameState();
+		return gameState == GameState.LOGIN_SCREEN || gameState == GameState.LOGIN_SCREEN_AUTHENTICATOR;
 	}
 
 	private static long makeZoneKey(Scene scene, int plane, int packedZoneCoordinate)
@@ -957,16 +1164,17 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 									client.resizeCanvas();
 									log.info("Renderer takeover enabled in native scene callback passthrough mode (software traversal + Metal present)");
 							}
-					}
-					else
-					{
-						log.info("Renderer takeover disabled; leaving RuneLite default renderer active");
-					}
-					running = true;
-					nextStartupRetryLogNanos = 0L;
-					log.info("Metal GPU startup metrics: {}x{} scale {}x{} in {}ms",
-						metrics.widthPixels, metrics.heightPixels, metrics.scaleX, metrics.scaleY,
-						TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startupStartNanos));
+						}
+						else
+						{
+							log.info("Renderer takeover disabled; leaving RuneLite default renderer active");
+						}
+						running = true;
+						nextStartupRetryLogNanos = 0L;
+						armNativeSceneWarmup("startup");
+						log.info("Metal GPU startup metrics: {}x{} scale {}x{} in {}ms",
+							metrics.widthPixels, metrics.heightPixels, metrics.scaleX, metrics.scaleY,
+							TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startupStartNanos));
 					if (isSoftwareSceneBaselineEnabled())
 					{
 						scheduleSoftwareSceneBaselinePump();
@@ -1612,6 +1820,8 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				emittedTriangleCount, staticObjectTriangleCount, staticObjectModelCount,
 				dynamicEntityTriangleCount, dynamicEntityModelCount, dynamicPlayerEntityCount, dynamicNpcEntityCount,
 				nativeTerrainTextureSliceCount);
+			lastNativeScenePayloadNanos = System.nanoTime();
+			hasNativeScenePayload = true;
 			logTerrainPreviewMessage(String.format(
 				"Native scene mesh built via projection: vertices=%d terrainTriangles=%d objectTriangles=%d objectTexturedTriangles=%d objectModels=%d entityTriangles=%d entityTexturedTriangles=%d entityModels=%d players=%d npcs=%d scene=%dx%d texturedTiles=%d atlasSlices=%d terrainMs=%.2f objectMs=%.2f entityMs=%.2f",
 				nativeTerrainVertexCount, emittedTriangleCount, staticObjectTriangleCount, staticObjectTexturedTriangleCount, staticObjectModelCount,
@@ -2729,9 +2939,38 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			return DEFAULT_STATIC_OBJECT_TRIANGLES_PER_FRAME;
 		}
 
-		return clampInt(configuredBudget,
+		configuredBudget = clampInt(configuredBudget,
 			MIN_STATIC_OBJECT_TRIANGLES_PER_FRAME,
 			MAX_STATIC_OBJECT_TRIANGLES_PER_FRAME);
+
+		return getStaticObjectTriangleBudgetWithWarmup(configuredBudget);
+	}
+
+	private int getNativeSceneWarmupFrameLimit()
+	{
+		return clampInt(config.nativeSceneWarmupFrames(), 0, 600);
+	}
+
+	private int getNativeSceneTransitionGraceMs()
+	{
+		return clampInt(config.nativeSceneTransitionGraceMs(), 0, 2000);
+	}
+
+	private int getNativeSceneWarmupStaticObjectMultiplierPercent()
+	{
+		return clampInt(config.nativeSceneWarmupStaticBudgetMultiplierPercent(), 100, 300);
+	}
+
+	private int getStaticObjectTriangleBudgetWithWarmup(int configuredBudget)
+	{
+		if (nativeSceneWarmupFramesRemaining <= 0)
+		{
+			return configuredBudget;
+		}
+
+		int multiplier = getNativeSceneWarmupStaticObjectMultiplierPercent();
+		int boostedBudget = (int) Math.round(configuredBudget * (multiplier / 100.0d));
+		return clampInt(boostedBudget, MIN_STATIC_OBJECT_TRIANGLES_PER_FRAME, MAX_STATIC_OBJECT_TRIANGLES_PER_FRAME);
 	}
 
 	private int getDynamicEntityTriangleBudget()
