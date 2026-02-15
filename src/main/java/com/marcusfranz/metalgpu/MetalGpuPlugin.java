@@ -29,6 +29,7 @@ import net.runelite.api.Model;
 import net.runelite.api.NPC;
 import net.runelite.api.Point;
 import net.runelite.api.Perspective;
+import net.runelite.api.Projection;
 import net.runelite.api.Player;
 import net.runelite.api.Renderable;
 import net.runelite.api.Scene;
@@ -36,6 +37,7 @@ import net.runelite.api.SceneTileModel;
 import net.runelite.api.SceneTilePaint;
 import net.runelite.api.TextureProvider;
 import net.runelite.api.Tile;
+import net.runelite.api.TileObject;
 import net.runelite.api.WallObject;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.hooks.DrawCallbacks;
@@ -46,6 +48,7 @@ import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.PluginManager;
 import net.runelite.client.ui.overlay.OverlayManager;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -93,6 +96,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private static final int DEFAULT_DYNAMIC_ENTITY_TRIANGLES_PER_FRAME = 60000;
 	private static final int MIN_DYNAMIC_ENTITY_TRIANGLES_PER_FRAME = 5000;
 	private static final int MAX_DYNAMIC_ENTITY_TRIANGLES_PER_FRAME = 200000;
+	private static final int CALLBACK_SUMMARY_LOG_INTERVAL_FRAMES = 120;
 	private static final int TERRAIN_TEXTURE_SLICE_SIZE = 64;
 	private static final int MAX_TERRAIN_TEXTURE_SLOTS = 128;
 	private static final float NATIVE_LIGHT_DIR_X = -0.33f;
@@ -179,6 +183,14 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private boolean loggedSoftwareSceneNotice;
 	private boolean loggedProofOverlayNotice;
 	private boolean loggedSolidColorTestNotice;
+	private long preSceneDrawCallbackCount;
+	private long drawPassCallbackCount;
+	private long drawZoneOpaqueCallbackCount;
+	private long drawZoneAlphaCallbackCount;
+	private long drawDynamicCallbackCount;
+	private long drawDynamicWithFlagCallbackCount;
+	private long drawTempCallbackCount;
+	private long invalidateZoneCallbackCount;
 	private long nextTerrainPreviewLogNanos;
 	private long proofOverlayFrameCounter;
 	private int[] terrainPreviewPixels = new int[Perspective.SCENE_SIZE * Perspective.SCENE_SIZE];
@@ -604,6 +616,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 
 				if ((proofOverlayFrameCounter % 120L) == 0L)
 				{
+					logSceneCallbackSummary();
 					log.info("Metal GPU draw heartbeat: frame={} running={} takeover={} overlay=0x{} "
 						+ "drawFps={} drawMs={} presentFps={} presentMs={} "
 						+ "build={} terrainBuild={} objectBuild={} entityBuild={} submit={} native={} scene={} uiUpload={} uiDraw={} "
@@ -666,6 +679,86 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	public void swapScene(Scene scene)
 	{
 		// Scene swap will be handled by backend integration in later milestones.
+	}
+
+	@Override
+	public void preSceneDraw(Scene scene, float cameraX, float cameraY, float cameraZ, float pitch, float yaw,
+		int cameraPitch, int cameraYaw, int renderFlags, Set<Integer> visibleTiles)
+	{
+		preSceneDrawCallbackCount++;
+	}
+
+	@Override
+	public void drawPass(Projection projection, Scene scene, int renderFlags)
+	{
+		drawPassCallbackCount++;
+	}
+
+	@Override
+	public void drawZoneOpaque(Projection projection, Scene scene, int plane, int x)
+	{
+		drawZoneOpaqueCallbackCount++;
+	}
+
+	@Override
+	public void drawZoneAlpha(Projection projection, Scene scene, int plane, int x, int y)
+	{
+		drawZoneAlphaCallbackCount++;
+	}
+
+	@Override
+	public void drawDynamic(Projection projection, Scene scene, TileObject tile, Renderable renderable, Model model,
+		int plane, int x, int y, int z)
+	{
+		drawDynamicCallbackCount++;
+	}
+
+	@Override
+	public void drawDynamic(int renderFlags, Projection projection, Scene scene, TileObject tile, Renderable renderable,
+		Model model, int plane, int x, int y, int z)
+	{
+		drawDynamicWithFlagCallbackCount++;
+	}
+
+	@Override
+	public void drawTemp(Projection projection, Scene scene, GameObject gameObject, Model model, int x, int y, int z, int alpha)
+	{
+		drawTempCallbackCount++;
+	}
+
+	@Override
+	public void invalidateZone(Scene scene, int plane, int x)
+	{
+		invalidateZoneCallbackCount++;
+	}
+
+	private void logSceneCallbackSummary()
+	{
+		if ((proofOverlayFrameCounter % CALLBACK_SUMMARY_LOG_INTERVAL_FRAMES) != 0L)
+		{
+			return;
+		}
+
+		log.info("Metal GPU scene callback summary: frame={} preSceneDraw={} drawPass={} drawZoneOpaque={} "
+			+ "drawZoneAlpha={} drawDynamic={} drawDynamicWithFlags={} drawTemp={} invalidateZone={}",
+			proofOverlayFrameCounter,
+			preSceneDrawCallbackCount,
+			drawPassCallbackCount,
+			drawZoneOpaqueCallbackCount,
+			drawZoneAlphaCallbackCount,
+			drawDynamicCallbackCount,
+			drawDynamicWithFlagCallbackCount,
+			drawTempCallbackCount,
+			invalidateZoneCallbackCount);
+
+		preSceneDrawCallbackCount = 0L;
+		drawPassCallbackCount = 0L;
+		drawZoneOpaqueCallbackCount = 0L;
+		drawZoneAlphaCallbackCount = 0L;
+		drawDynamicCallbackCount = 0L;
+		drawDynamicWithFlagCallbackCount = 0L;
+		drawTempCallbackCount = 0L;
+		invalidateZoneCallbackCount = 0L;
 	}
 
 	@Provides
