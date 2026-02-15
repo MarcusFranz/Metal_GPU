@@ -859,6 +859,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 							controller.onPresentationMode(startupPacingMode == MetalFramePacingMode.FOLLOW_DISPLAY);
 							appliedFramePacingMode = startupPacingMode;
 							log.info("Presentation pacing initialized: {}", startupPacingMode);
+							int experimentalGpuCallbackFlags = isExperimentalGpuCallbackFlagsEnabled()
+								? (DrawCallbacks.GPU | DrawCallbacks.ZBUF)
+								: 0;
+							log.info("Metal GPU callback flags mode: enabled={} callbackFlags=0x{}",
+								experimentalGpuCallbackFlags != 0,
+								Integer.toHexString(experimentalGpuCallbackFlags));
 							if (isSoftwareSceneBaselineEnabled())
 							{
 							// Keep default RuneLite software scene rendering active.
@@ -877,7 +883,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 									// frame presentation via DrawCallbacks.draw() without forcing GPU flags.
 									takeoverCanvas.setIgnoreRepaint(false);
 									client.setDrawCallbacks(this);
-									client.setGpuFlags(0);
+									client.setGpuFlags(experimentalGpuCallbackFlags);
 									client.setUnlockedFps(false);
 									client.setUnlockedFpsTarget(0);
 									client.resizeCanvas();
@@ -5150,6 +5156,27 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		}
 
 		return config.softwareSceneBaselineEnabled();
+	}
+
+	private boolean isExperimentalGpuCallbackFlagsEnabled()
+	{
+		String value = System.getenv("RUNELITE_METAL_EXPERIMENTAL_GPU_FLAGS");
+		if (value == null)
+		{
+			return config.experimentalGpuCallbackFlagsEnabled();
+		}
+
+		String normalized = value.trim().toLowerCase();
+		if ("0".equals(normalized) || "false".equals(normalized) || "no".equals(normalized) || "off".equals(normalized))
+		{
+			return false;
+		}
+		if ("1".equals(normalized) || "true".equals(normalized) || "yes".equals(normalized) || "on".equals(normalized))
+		{
+			return true;
+		}
+
+		return config.experimentalGpuCallbackFlagsEnabled();
 	}
 
 	private boolean isNativeTerrainGameStateEligible()

@@ -297,6 +297,17 @@ public interface MetalGpuConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "experimentalGpuCallbackFlagsEnabled",
+		name = "Experimental GPU callback flags",
+		description = "Experimental: enable GPU/ZBUF callback flags during native callback passthrough",
+		hidden = true
+	)
+	default boolean experimentalGpuCallbackFlagsEnabled()
+	{
+		return false;
+	}
+
+	@ConfigItem(
 		keyName = "softwareSceneBaselineEnabled",
 		name = "Software scene baseline",
 		description = "Present RuneLite's software-rendered game buffer via Metal (scene-first baseline)",
