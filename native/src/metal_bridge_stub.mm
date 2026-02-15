@@ -2104,6 +2104,7 @@ static bool UploadSceneTerrainTextureAtlas(MetalContext *context, JNIEnv *env,
 		{
 			[blit generateMipmapsForTexture:context->sceneTerrainTextureArray];
 			[blit endEncoding];
+			// TODO(1.4): Encode terrain atlas mipmaps into the active frame command buffer to avoid blocking.
 			[blitCommandBuffer commit];
 			[blitCommandBuffer waitUntilCompleted];
 		}
