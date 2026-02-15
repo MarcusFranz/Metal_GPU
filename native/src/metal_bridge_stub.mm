@@ -2175,25 +2175,6 @@ static bool EnsureSceneTerrainVertexBuffer(MetalContext *context, NSUInteger req
 		context->sceneTerrainVertexCapacityBytes = 0;
 	}
 
-	if (context->sceneDepthTexture != nil)
-	{
-		[context->sceneDepthTexture release];
-		context->sceneDepthTexture = nil;
-		context->sceneDepthTextureWidth = 0;
-		context->sceneDepthTextureHeight = 0;
-	}
-
-	if (context->sceneDepthStencilState != nil)
-	{
-		[context->sceneDepthStencilState release];
-		context->sceneDepthStencilState = nil;
-	}
-	if (context->sceneDepthReadOnlyStencilState != nil)
-	{
-		[context->sceneDepthReadOnlyStencilState release];
-		context->sceneDepthReadOnlyStencilState = nil;
-	}
-
 	id<MTLBuffer> vertexBuffer = [context->device newBufferWithLength:requiredBytes options:MTLResourceStorageModeShared];
 	if (vertexBuffer == nil)
 	{
