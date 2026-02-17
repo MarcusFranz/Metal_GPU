@@ -8,6 +8,7 @@ import java.awt.Insets;
 import java.awt.Window;
 import java.awt.geom.AffineTransform;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.nio.file.Files;
@@ -70,6 +71,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private static final long TERRAIN_PREVIEW_LOG_THROTTLE_NS = TimeUnit.SECONDS.toNanos(5);
 	private static final long CONFLICT_ENFORCE_THROTTLE_NS = TimeUnit.SECONDS.toNanos(5);
 	private static final long PRESENT_METRIC_POLL_NS = TimeUnit.MILLISECONDS.toNanos(250);
+	private static final long ROOF_VISIBILITY_LOG_THROTTLE_NS = TimeUnit.SECONDS.toNanos(5);
 	private static final int TAKEOVER_FPS_TARGET_MAX = 999;
 	private static final int TERRAIN_PREVIEW_MARKER_RADIUS = 1;
 	private static final int PROJECTED_TERRAIN_SCALE_MIN_PERCENT = 25;
@@ -190,6 +192,8 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private boolean loggedProofOverlayNotice;
 	private boolean loggedSolidColorTestNotice;
 	private boolean loggedStartupEnvOverrides;
+	private boolean preSceneVisibleTilesAvailable;
+	private Set<Integer> preSceneVisibleTiles = Collections.emptySet();
 	private long preSceneDrawCallbackCount;
 	private long drawPassCallbackCount;
 	private long drawZoneOpaqueCallbackCount;
@@ -215,10 +219,14 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private int nativeStaticObjectZoneCacheVertexCount;
 	private int nativeStaticObjectZoneCacheReusedThisFrame;
 	private int nativeStaticObjectZoneCacheRebuiltThisFrame;
+	private int emittedRoofTriangles;
+	private int skippedRoofTriangles;
+	private boolean roofFallbackDisabled;
 	private long nextSceneTransitionLogNanos;
 	private long nextNativeSceneWarmupLogNanos;
 	private long nextNativeStaticObjectZoneCacheLogNanos;
 	private long nextTerrainPreviewLogNanos;
+	private long nextRoofVisibilityLogNanos;
 	private long proofOverlayFrameCounter;
 	private int[] terrainPreviewPixels = new int[Perspective.SCENE_SIZE * Perspective.SCENE_SIZE];
 	private float[] terrainPreviewDepth = new float[Perspective.SCENE_SIZE * Perspective.SCENE_SIZE];
@@ -301,7 +309,10 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		nextSceneTransitionLogNanos = 0L;
 		nextNativeSceneWarmupLogNanos = 0L;
 		nextNativeStaticObjectZoneCacheLogNanos = 0L;
+		nextRoofVisibilityLogNanos = 0L;
 		loggedStartupEnvOverrides = false;
+		preSceneVisibleTilesAvailable = false;
+		preSceneVisibleTiles = Collections.emptySet();
 		callbackFlags = 0;
 		menuWalkInteractionCount = 0L;
 		dirtyZones.clear();
@@ -316,6 +327,9 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		lastNativeScenePayloadNanos = 0L;
 		nativeSceneWarmupFramesRemaining = 0;
 		nativeSceneTransitionGraceActive = false;
+		emittedRoofTriangles = 0;
+		skippedRoofTriangles = 0;
+		roofFallbackDisabled = false;
 		clientThread.invoke(this::scheduleStartupAttempt);
 	}
 
@@ -379,6 +393,9 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 					nextSceneTransitionLogNanos = 0L;
 					nextNativeSceneWarmupLogNanos = 0L;
 					nextNativeStaticObjectZoneCacheLogNanos = 0L;
+					nextRoofVisibilityLogNanos = 0L;
+					preSceneVisibleTilesAvailable = false;
+					preSceneVisibleTiles = Collections.emptySet();
 					dirtyZones.clear();
 					dirtyZoneGeneration.clear();
 					nativeStaticObjectZoneCache.clear();
@@ -419,6 +436,9 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 					nativeTerrainTextureSliceCache.clear();
 					nativeTerrainTextureAtlasPixels = new int[0];
 					nativeTerrainTextureSliceCount = 0;
+					emittedRoofTriangles = 0;
+					skippedRoofTriangles = 0;
+					roofFallbackDisabled = false;
 					proofOverlayFrameCounter = 0L;
 				log.info("Metal GPU backend stopped");
 			});
@@ -806,6 +826,8 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		int cameraPitch, int cameraYaw, int renderFlags, Set<Integer> visibleTiles)
 	{
 		preSceneDrawCallbackCount++;
+		preSceneVisibleTilesAvailable = visibleTiles != null;
+		preSceneVisibleTiles = visibleTiles != null ? new HashSet<>(visibleTiles) : Collections.emptySet();
 	}
 
 	@Override
@@ -1783,6 +1805,9 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		int staticObjectModelCount = 0;
 		int staticObjectTexturedTriangleCount = 0;
 		double objectBuildMs = 0d;
+		emittedRoofTriangles = 0;
+		skippedRoofTriangles = 0;
+		roofFallbackDisabled = false;
 		if (renderStaticObjects)
 		{
 			long objectBuildStartNanos = System.nanoTime();
@@ -1802,25 +1827,27 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 
 			if (isNativeRoofObjectsEnabled() && sceneTiles != null && (plane + 1) < sceneTiles.length
 				&& staticObjectTriangleCount < staticObjectTriangleBudget)
-				{
-					int remainingBudget = staticObjectTriangleBudget - staticObjectTriangleCount;
-					StaticObjectBuildStats roofStats = appendNativeStaticObjectMeshes(
-						scene,
-						sceneTiles, plane + 1, sceneWidth, sceneHeight, textureProvider,
-						viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
-						focusSceneX, focusSceneY, objectCullRadius,
-						depthCamera.cameraX, depthCamera.cameraY, depthCamera.cameraZ,
-						depthCamera.sinYaw, depthCamera.cosYaw, depthCamera.sinPitch, depthCamera.cosPitch,
-						cursor, remainingBudget);
-					cursor = roofStats.cursor;
-					staticObjectTriangleCount += roofStats.triangleCount;
-					staticObjectModelCount += roofStats.modelCount;
-					staticObjectTexturedTriangleCount += roofStats.texturedTriangleCount;
-				}
-
-				logNativeStaticObjectZoneCacheUsage();
-				objectBuildMs = (System.nanoTime() - objectBuildStartNanos) / 1_000_000d;
+			{
+				int remainingBudget = staticObjectTriangleBudget - staticObjectTriangleCount;
+				StaticObjectBuildStats roofStats = buildRoofStaticObjectMeshes(
+					scene,
+					sceneTiles, plane + 1, sceneWidth, sceneHeight, textureProvider,
+					viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
+					focusSceneX, focusSceneY, objectCullRadius,
+					depthCamera.cameraX, depthCamera.cameraY, depthCamera.cameraZ,
+					depthCamera.sinYaw, depthCamera.cosYaw, depthCamera.sinPitch, depthCamera.cosPitch,
+					cursor, remainingBudget);
+				cursor = roofStats.cursor;
+				staticObjectTriangleCount += roofStats.triangleCount;
+				staticObjectModelCount += roofStats.modelCount;
+				staticObjectTexturedTriangleCount += roofStats.texturedTriangleCount;
 			}
+
+			logRoofVisibilityState();
+
+			logNativeStaticObjectZoneCacheUsage();
+			objectBuildMs = (System.nanoTime() - objectBuildStartNanos) / 1_000_000d;
+		}
 
 			int dynamicEntityTriangleCount = 0;
 			int dynamicEntityModelCount = 0;
@@ -2573,6 +2600,9 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		int dynamicNpcEntityCount = 0;
 		double objectBuildMs = 0d;
 		double entityBuildMs = 0d;
+		emittedRoofTriangles = 0;
+		skippedRoofTriangles = 0;
+		roofFallbackDisabled = false;
 		DepthCameraState depthCamera = captureDepthCameraState();
 		int objectCullRadius = Math.min(cullRadius + getNativeObjectCullRadiusBonusTiles(),
 			Math.max(sceneWidth, sceneHeight));
@@ -2612,7 +2642,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				&& staticObjectTriangleCount < staticObjectTriangleBudget)
 			{
 				int remainingBudget = staticObjectTriangleBudget - staticObjectTriangleCount;
-				StaticObjectBuildStats roofStats = appendNativeStaticObjectMeshes(
+				StaticObjectBuildStats roofStats = buildRoofStaticObjectMeshes(
 					scene,
 					sceneTiles, plane + 1, sceneWidth, sceneHeight, textureProvider,
 					viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
@@ -2625,6 +2655,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				staticObjectModelCount += roofStats.modelCount;
 				staticObjectTexturedTriangleCount += roofStats.texturedTriangleCount;
 			}
+			logRoofVisibilityState();
 			logNativeStaticObjectZoneCacheUsage();
 			objectBuildMs = (System.nanoTime() - objectBuildStartNanos) / 1_000_000d;
 		}
@@ -3084,12 +3115,30 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		float sinYaw, float cosYaw, float sinPitch, float cosPitch,
 		int cursor, int triangleBudget)
 	{
+		return appendNativeStaticObjectMeshes(
+			scene,
+			sceneTiles, plane, sceneWidth, sceneHeight, textureProvider,
+			viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
+			focusSceneX, focusSceneY, cullRadius,
+			cameraX, cameraY, cameraZ,
+			sinYaw, cosYaw, sinPitch, cosPitch,
+			cursor, triangleBudget, null, false);
+	}
+
+	private StaticObjectBuildStats appendNativeStaticObjectMeshes(Scene scene, Tile[][][] sceneTiles, int plane, int sceneWidth, int sceneHeight,
+		TextureProvider textureProvider,
+		int viewportWidth, int viewportHeight, int viewportXOffset, int viewportYOffset,
+		int focusSceneX, int focusSceneY, int cullRadius,
+		float cameraX, float cameraY, float cameraZ,
+		float sinYaw, float cosYaw, float sinPitch, float cosPitch,
+		int cursor, int triangleBudget, Set<Integer> visibleTiles, boolean countOnly)
+	{
 		if (sceneTiles == null || plane < 0 || plane >= sceneTiles.length || viewportWidth < 1 || viewportHeight < 1)
 		{
 			return new StaticObjectBuildStats(cursor);
 		}
 
-		if (isNativeStaticObjectZoneCacheFullRebuildEnabled())
+		if (countOnly || visibleTiles != null || isNativeStaticObjectZoneCacheFullRebuildEnabled())
 		{
 			return appendNativeStaticObjectMeshesFullRebuild(
 				scene, sceneTiles, plane, sceneWidth, sceneHeight, textureProvider,
@@ -3097,7 +3146,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				focusSceneX, focusSceneY, cullRadius,
 				cameraX, cameraY, cameraZ,
 				sinYaw, cosYaw, sinPitch, cosPitch,
-				cursor, triangleBudget);
+				cursor, triangleBudget, visibleTiles, countOnly);
 		}
 
 		return appendNativeStaticObjectMeshesWithZoneCache(
@@ -3109,13 +3158,73 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			cursor, triangleBudget);
 	}
 
-	private StaticObjectBuildStats appendNativeStaticObjectMeshesFullRebuild(Scene scene, Tile[][][] sceneTiles, int plane, int sceneWidth, int sceneHeight,
+	private StaticObjectBuildStats buildRoofStaticObjectMeshes(Scene scene, Tile[][][] sceneTiles, int plane, int sceneWidth, int sceneHeight,
 		TextureProvider textureProvider,
 		int viewportWidth, int viewportHeight, int viewportXOffset, int viewportYOffset,
 		int focusSceneX, int focusSceneY, int cullRadius,
 		float cameraX, float cameraY, float cameraZ,
 		float sinYaw, float cosYaw, float sinPitch, float cosPitch,
 		int cursor, int triangleBudget)
+	{
+		if (sceneTiles == null || plane < 0 || plane >= sceneTiles.length || viewportWidth < 1 || viewportHeight < 1
+			|| sceneWidth < 1 || sceneHeight < 1 || triangleBudget <= 0 || !preSceneVisibleTilesAvailable || preSceneVisibleTiles == null)
+		{
+			roofFallbackDisabled = !preSceneVisibleTilesAvailable;
+			return new StaticObjectBuildStats(cursor);
+		}
+
+		roofFallbackDisabled = false;
+
+		StaticObjectBuildStats totalRoofStats = appendNativeStaticObjectMeshes(
+			scene, sceneTiles, plane, sceneWidth, sceneHeight, textureProvider,
+			viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
+			focusSceneX, focusSceneY, cullRadius,
+			cameraX, cameraY, cameraZ,
+			sinYaw, cosYaw, sinPitch, cosPitch,
+			cursor, Integer.MAX_VALUE, null, true);
+		StaticObjectBuildStats visibleRoofStats = appendNativeStaticObjectMeshes(
+			scene, sceneTiles, plane, sceneWidth, sceneHeight, textureProvider,
+			viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
+			focusSceneX, focusSceneY, cullRadius,
+			cameraX, cameraY, cameraZ,
+			sinYaw, cosYaw, sinPitch, cosPitch,
+			cursor, Integer.MAX_VALUE, preSceneVisibleTiles, true);
+
+		int totalRoofTriangles = totalRoofStats.triangleCount;
+		int visibleRoofTriangles = visibleRoofStats.triangleCount;
+		emittedRoofTriangles = 0;
+		skippedRoofTriangles = Math.max(0, totalRoofTriangles - visibleRoofTriangles);
+
+		if (visibleRoofTriangles <= 0)
+		{
+			return new StaticObjectBuildStats(cursor);
+		}
+
+		int roofBudget = Math.min(triangleBudget, visibleRoofTriangles);
+		if (roofBudget <= 0)
+		{
+			return new StaticObjectBuildStats(cursor);
+		}
+
+		StaticObjectBuildStats roofStats = appendNativeStaticObjectMeshes(
+			scene, sceneTiles, plane, sceneWidth, sceneHeight, textureProvider,
+			viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
+			focusSceneX, focusSceneY, cullRadius,
+			cameraX, cameraY, cameraZ,
+			sinYaw, cosYaw, sinPitch, cosPitch,
+			cursor, roofBudget, preSceneVisibleTiles, false);
+		emittedRoofTriangles = roofStats.triangleCount;
+		skippedRoofTriangles = Math.max(0, skippedRoofTriangles + (visibleRoofTriangles - emittedRoofTriangles));
+		return roofStats;
+	}
+
+	private StaticObjectBuildStats appendNativeStaticObjectMeshesFullRebuild(Scene scene, Tile[][][] sceneTiles, int plane, int sceneWidth, int sceneHeight,
+		TextureProvider textureProvider,
+		int viewportWidth, int viewportHeight, int viewportXOffset, int viewportYOffset,
+		int focusSceneX, int focusSceneY, int cullRadius,
+		float cameraX, float cameraY, float cameraZ,
+		float sinYaw, float cosYaw, float sinPitch, float cosPitch,
+		int cursor, int triangleBudget, Set<Integer> visibleTiles, boolean countOnly)
 	{
 		StaticObjectBuildStats stats = new StaticObjectBuildStats(cursor);
 		if (sceneTiles == null || plane < 0 || plane >= sceneTiles.length || viewportWidth < 1 || viewportHeight < 1)
@@ -3141,9 +3250,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 
 		int clampedFocusX = clampInt(focusSceneX, 0, maxX - 1);
 		int clampedFocusY = clampInt(focusSceneY, 0, maxY - 1);
-		fullRebuildFallbackUsedThisFrame = true;
-		dirtyZones.clear();
-		dirtyZoneGeneration.clear();
+		if (!countOnly)
+		{
+			fullRebuildFallbackUsedThisFrame = true;
+			dirtyZones.clear();
+			dirtyZoneGeneration.clear();
+		}
 		for (int radius = 0; radius <= cullRadius && stats.triangleCount < triangleBudget; radius++)
 		{
 			int minX = Math.max(0, clampedFocusX - radius);
@@ -3155,16 +3267,20 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			{
 				for (int x = minX; x <= maxRingX; x++)
 				{
+					if (visibleTiles != null && !isRoofTileVisible(visibleTiles, x, y))
+					{
+						continue;
+					}
 					stats = appendStaticObjectsFromSceneTile(stats, planeTiles, x, y,
 						viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 						invViewportWidth, invViewportHeight,
 						cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
-						textureProvider, triangleBudget);
+						textureProvider, triangleBudget, countOnly);
 				}
 			}
 		}
 
-		if (stats.triangleCount >= triangleBudget && !loggedNativeStaticObjectCapNotice)
+		if (!countOnly && stats.triangleCount >= triangleBudget && !loggedNativeStaticObjectCapNotice)
 		{
 			loggedNativeStaticObjectCapNotice = true;
 			log.warn("Native static object triangle cap reached ({}); skipping remaining objects this frame",
@@ -3432,11 +3548,65 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		return (zoneX & 0x7F) | ((zoneY & 0x7F) << 7);
 	}
 
+	private void logRoofVisibilityState()
+	{
+		if (!log.isInfoEnabled())
+		{
+			return;
+		}
+
+		long now = System.nanoTime();
+		if (now < nextRoofVisibilityLogNanos)
+		{
+			return;
+		}
+
+		log.info("Roof visibility state: emittedRoofTriangles={} skippedRoofTriangles={} roofFallbackDisabled={}",
+			emittedRoofTriangles,
+			skippedRoofTriangles,
+			roofFallbackDisabled);
+		nextRoofVisibilityLogNanos = now + ROOF_VISIBILITY_LOG_THROTTLE_NS;
+	}
+
+	private boolean isRoofTileVisible(Set<Integer> visibleTiles, int tileX, int tileY)
+	{
+		if (visibleTiles == null)
+		{
+			return false;
+		}
+
+		int packedTile = makePackedRoofTileCoordinate(tileX, tileY);
+		if (visibleTiles.contains(packedTile))
+		{
+			return true;
+		}
+
+		return visibleTiles.contains((tileX & 0xFF) | ((tileY & 0xFF) << 8));
+	}
+
+	private static int makePackedRoofTileCoordinate(int tileX, int tileY)
+	{
+		return (tileX & 0x7F) | ((tileY & 0x7F) << 7);
+	}
+
 	private StaticObjectBuildStats appendStaticObjectsFromSceneTile(StaticObjectBuildStats stats, Tile[][] planeTiles, int x, int y,
 		int viewportWidth, int viewportHeight, int viewportXOffset, int viewportYOffset,
 		float invViewportWidth, float invViewportHeight,
 		float cameraX, float cameraY, float cameraZ, float sinYaw, float cosYaw, float sinPitch, float cosPitch,
 		TextureProvider textureProvider, int triangleBudget)
+	{
+		return appendStaticObjectsFromSceneTile(stats, planeTiles, x, y,
+			viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
+			invViewportWidth, invViewportHeight,
+			cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
+			textureProvider, triangleBudget, false);
+	}
+
+	private StaticObjectBuildStats appendStaticObjectsFromSceneTile(StaticObjectBuildStats stats, Tile[][] planeTiles, int x, int y,
+		int viewportWidth, int viewportHeight, int viewportXOffset, int viewportYOffset,
+		float invViewportWidth, float invViewportHeight,
+		float cameraX, float cameraY, float cameraZ, float sinYaw, float cosYaw, float sinPitch, float cosPitch,
+		TextureProvider textureProvider, int triangleBudget, boolean countOnly)
 	{
 		if (stats.triangleCount >= triangleBudget || planeTiles == null
 			|| x < 0 || x >= planeTiles.length)
@@ -3460,7 +3630,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 			invViewportWidth, invViewportHeight,
 			cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
-			textureProvider, triangleBudget);
+			textureProvider, triangleBudget, countOnly);
 		if (stats.triangleCount >= triangleBudget)
 		{
 			return stats;
@@ -3473,7 +3643,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 				invViewportWidth, invViewportHeight,
 				cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
-				textureProvider, triangleBudget);
+				textureProvider, triangleBudget, countOnly);
 		}
 
 		return stats;
@@ -3484,6 +3654,19 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		float invViewportWidth, float invViewportHeight,
 		float cameraX, float cameraY, float cameraZ, float sinYaw, float cosYaw, float sinPitch, float cosPitch,
 		TextureProvider textureProvider, int triangleBudget)
+	{
+		return appendStaticObjectsFromTile(stats, tile,
+			viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
+			invViewportWidth, invViewportHeight,
+			cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
+			textureProvider, triangleBudget, false);
+	}
+
+	private StaticObjectBuildStats appendStaticObjectsFromTile(StaticObjectBuildStats stats, Tile tile,
+		int viewportWidth, int viewportHeight, int viewportXOffset, int viewportYOffset,
+		float invViewportWidth, float invViewportHeight,
+		float cameraX, float cameraY, float cameraZ, float sinYaw, float cosYaw, float sinPitch, float cosPitch,
+		TextureProvider textureProvider, int triangleBudget, boolean countOnly)
 	{
 		if (tile == null || stats.triangleCount >= triangleBudget)
 		{
@@ -3498,7 +3681,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 				invViewportWidth, invViewportHeight,
 				cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
-				textureProvider, triangleBudget, true);
+				textureProvider, triangleBudget, true, countOnly);
 			if (stats.triangleCount >= triangleBudget)
 			{
 				return stats;
@@ -3509,7 +3692,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 				invViewportWidth, invViewportHeight,
 				cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
-				textureProvider, triangleBudget, true);
+				textureProvider, triangleBudget, true, countOnly);
 		}
 
 		DecorativeObject decorativeObject = tile.getDecorativeObject();
@@ -3522,7 +3705,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 				invViewportWidth, invViewportHeight,
 				cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
-				textureProvider, triangleBudget, true);
+				textureProvider, triangleBudget, true, countOnly);
 			if (stats.triangleCount >= triangleBudget)
 			{
 				return stats;
@@ -3535,7 +3718,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 				invViewportWidth, invViewportHeight,
 				cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
-				textureProvider, triangleBudget, true);
+				textureProvider, triangleBudget, true, countOnly);
 		}
 
 		GroundObject groundObject = tile.getGroundObject();
@@ -3546,7 +3729,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 				invViewportWidth, invViewportHeight,
 				cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
-				textureProvider, triangleBudget, true);
+				textureProvider, triangleBudget, true, countOnly);
 		}
 
 		GameObject[] gameObjects = tile.getGameObjects();
@@ -3571,7 +3754,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 					viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 					invViewportWidth, invViewportHeight,
 					cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
-					textureProvider, triangleBudget, true);
+					textureProvider, triangleBudget, true, countOnly);
 			}
 		}
 
@@ -3585,6 +3768,22 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		float invViewportWidth, float invViewportHeight,
 		float cameraX, float cameraY, float cameraZ, float sinYaw, float cosYaw, float sinPitch, float cosPitch,
 		TextureProvider textureProvider, int triangleBudget, boolean allowAlphaCutoutTextures)
+	{
+		return appendStaticObjectRenderable(stats, renderable,
+			centerX, centerY, centerZ, rotate,
+			viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
+			invViewportWidth, invViewportHeight,
+			cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,
+			textureProvider, triangleBudget, allowAlphaCutoutTextures, false);
+	}
+
+	private StaticObjectBuildStats appendStaticObjectRenderable(StaticObjectBuildStats stats,
+		Renderable renderable,
+		int centerX, int centerY, int centerZ, int rotate,
+		int viewportWidth, int viewportHeight, int viewportXOffset, int viewportYOffset,
+		float invViewportWidth, float invViewportHeight,
+		float cameraX, float cameraY, float cameraZ, float sinYaw, float cosYaw, float sinPitch, float cosPitch,
+		TextureProvider textureProvider, int triangleBudget, boolean allowAlphaCutoutTextures, boolean countOnly)
 	{
 		if (renderable == null || stats.triangleCount >= triangleBudget)
 		{
@@ -3836,6 +4035,15 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			if (faceBiases != null && face < faceBiases.length)
 			{
 				depthBias = faceBiases[face] & 0xFF;
+			}
+			if (countOnly)
+			{
+				stats.triangleCount++;
+				if (texturedFace)
+				{
+					stats.texturedTriangleCount++;
+				}
+				continue;
 			}
 			stats.cursor = appendNativeTerrainVertex(stats.cursor,
 				nativeStaticObjectProjectedNdcX[a], nativeStaticObjectProjectedNdcY[a], nativeStaticObjectProjectedDepth[a],
