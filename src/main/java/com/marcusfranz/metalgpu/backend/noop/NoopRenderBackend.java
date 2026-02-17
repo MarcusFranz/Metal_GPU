@@ -28,7 +28,7 @@ public final class NoopRenderBackend implements RenderBackend
 	}
 
 	@Override
-	public void renderFrame(int overlayColor, int[] uiPixels, int uiWidth, int uiHeight, boolean useStagedUiUpload,
+	public void renderFrame(int overlayColor, int skyboxColor, int[] uiPixels, int uiWidth, int uiHeight, boolean useStagedUiUpload,
 		boolean sceneTestTriangleEnabled, boolean forceClearOverlayColor,
 		boolean nativeDepthTestEnabled, boolean nativeAlphaPassEnabled, boolean nativeUiKeyBlackCompositeEnabled,
 		boolean nativeHardwareRayTracingEnabled,

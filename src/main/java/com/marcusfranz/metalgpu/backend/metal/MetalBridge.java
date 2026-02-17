@@ -16,7 +16,7 @@ final class MetalBridge
 
 	static native void configurePresentation(long backendHandle, boolean followDisplayRefresh);
 
-	static native void clearPresent(long backendHandle, int overlayColor, int[] uiPixels, int uiWidth, int uiHeight,
+	static native void clearPresent(long backendHandle, int overlayColor, int skyboxColor, int[] uiPixels, int uiWidth, int uiHeight,
 		boolean useStagedUiUpload, boolean sceneTestTriangleEnabled, boolean forceClearOverlayColor,
 		boolean nativeDepthTestEnabled, boolean nativeAlphaPassEnabled, boolean nativeUiKeyBlackCompositeEnabled,
 		boolean nativeHardwareRayTracingEnabled,

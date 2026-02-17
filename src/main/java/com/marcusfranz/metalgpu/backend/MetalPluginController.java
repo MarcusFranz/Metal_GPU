@@ -67,7 +67,7 @@ public final class MetalPluginController
 		backend.configureInsets(offsetX, offsetY);
 	}
 
-	public synchronized void onDrawFrame(int overlayColor, int[] uiPixels, int uiWidth, int uiHeight, boolean useStagedUiUpload,
+	public synchronized void onDrawFrame(int overlayColor, int skyboxColor, int[] uiPixels, int uiWidth, int uiHeight, boolean useStagedUiUpload,
 		boolean sceneTestTriangleEnabled, boolean forceClearOverlayColor,
 		boolean nativeDepthTestEnabled, boolean nativeAlphaPassEnabled, boolean nativeUiKeyBlackCompositeEnabled,
 		boolean nativeHardwareRayTracingEnabled,
@@ -80,7 +80,7 @@ public final class MetalPluginController
 			return;
 		}
 
-		backend.renderFrame(overlayColor, uiPixels, uiWidth, uiHeight, useStagedUiUpload, sceneTestTriangleEnabled,
+		backend.renderFrame(overlayColor, skyboxColor, uiPixels, uiWidth, uiHeight, useStagedUiUpload, sceneTestTriangleEnabled,
 			forceClearOverlayColor, nativeDepthTestEnabled, nativeAlphaPassEnabled, nativeUiKeyBlackCompositeEnabled,
 			nativeHardwareRayTracingEnabled,
 			sceneCameraParams,

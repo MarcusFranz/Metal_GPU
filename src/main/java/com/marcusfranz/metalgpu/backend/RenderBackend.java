@@ -10,7 +10,7 @@ public interface RenderBackend
 
 	void configureInsets(int offsetX, int offsetY) throws RenderBackendException;
 
-	void renderFrame(int overlayColor, int[] uiPixels, int uiWidth, int uiHeight, boolean useStagedUiUpload,
+	void renderFrame(int overlayColor, int skyboxColor, int[] uiPixels, int uiWidth, int uiHeight, boolean useStagedUiUpload,
 		boolean sceneTestTriangleEnabled, boolean forceClearOverlayColor,
 		boolean nativeDepthTestEnabled, boolean nativeAlphaPassEnabled, boolean nativeUiKeyBlackCompositeEnabled,
 		boolean nativeHardwareRayTracingEnabled,

@@ -463,6 +463,8 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			return;
 		}
 
+		int skyboxColor = client.getSkyboxColor();
+
 		if (!loggedFirstDraw)
 		{
 			loggedFirstDraw = true;
@@ -741,7 +743,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				applyFramePacingModeIfNeeded();
 
 				long submitStartNanos = System.nanoTime();
-				controller.onDrawFrame(overlayColor, uiPixels, uiWidth, uiHeight, useStagedUiUpload,
+				controller.onDrawFrame(overlayColor, skyboxColor, uiPixels, uiWidth, uiHeight, useStagedUiUpload,
 					sceneTestTriangleEnabled, forceClearOverlayColor,
 				nativeDepthTestEnabled, nativeAlphaPassEnabled, nativeUiKeyBlackCompositeEnabled,
 				nativeHardwareRayTracingEnabled,
@@ -3280,13 +3282,13 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 
 			for (int y = minY; y <= maxRingY && stats.triangleCount < triangleBudget; y++)
 			{
-					for (int x = minX; x <= maxRingX; x++)
-					{
-						if (!shouldRenderRoofTile(scene, plane, visibleTiles, x, y))
+						for (int x = minX; x <= maxRingX; x++)
 						{
-							continue;
-						}
-					stats = appendStaticObjectsFromSceneTile(stats, planeTiles, x, y,
+							if (visibleTiles != null && !shouldRenderRoofTile(scene, plane, visibleTiles, x, y))
+							{
+								continue;
+							}
+						stats = appendStaticObjectsFromSceneTile(stats, planeTiles, x, y,
 						viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 						invViewportWidth, invViewportHeight,
 						cameraX, cameraY, cameraZ, sinYaw, cosYaw, sinPitch, cosPitch,

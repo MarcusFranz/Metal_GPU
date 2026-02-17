@@ -1455,6 +1455,11 @@ static MTLClearColor OverlayColorToClearColor(jint overlayColor)
 		((color >> 24) & 0xFFu) * inv255);
 }
 
+static MTLClearColor SkyboxColorToClearColor(jint skyboxColor)
+{
+	return OverlayColorToClearColor(skyboxColor);
+}
+
 static bool IsLiveContext(jlong backendHandle, MetalContext **outContext)
 {
 	if (backendHandle == 0 || outContext == nullptr)
@@ -3658,7 +3663,7 @@ extern "C" JNIEXPORT jdouble JNICALL Java_com_marcusfranz_metalgpu_backend_metal
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_marcusfranz_metalgpu_backend_metal_MetalBridge_clearPresent
-  (JNIEnv *env, jclass cls, jlong backendHandle, jint overlayColor, jintArray uiPixels, jint uiWidth, jint uiHeight,
+  (JNIEnv *env, jclass cls, jlong backendHandle, jint overlayColor, jint skyboxColor, jintArray uiPixels, jint uiWidth, jint uiHeight,
 	jboolean useStagedUiUpload, jboolean sceneTestTriangleEnabled, jboolean forceClearOverlayColor,
 	jboolean nativeDepthTestEnabled, jboolean nativeAlphaPassEnabled, jboolean nativeUiKeyBlackCompositeEnabled,
 	jboolean nativeHardwareRayTracingEnabled,
@@ -3936,9 +3941,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_marcusfranz_metalgpu_backend_metal_Me
 	const bool depthTestEnabled = (nativeDepthTestEnabled == JNI_TRUE);
 	const bool alphaPassEnabled = (nativeAlphaPassEnabled == JNI_TRUE);
 	const bool keyBlackCompositeEnabled = (nativeUiKeyBlackCompositeEnabled == JNI_TRUE);
+	const bool useSkyboxClearColor = drawSceneTerrain || drawSceneHardwareRayTracing;
+	const MTLClearColor overlayClearColor = OverlayColorToClearColor(overlayColor);
+	const MTLClearColor skyboxClearColor = SkyboxColorToClearColor(skyboxColor);
 	colorAttachment.clearColor = (!forceClear && !drawSceneTriangle && !drawSceneTerrain && !drawSceneHardwareRayTracing && !drawUi)
 		? MTLClearColorMake(0.0, 0.0, 0.0, 0.0)
-		: OverlayColorToClearColor(overlayColor);
+		: (useSkyboxClearColor ? skyboxClearColor : overlayClearColor);
 	bool depthEnabled = false;
 	if (drawSceneTerrain && depthTestEnabled && EnsureSceneDepthResources(context, drawableWidth, drawableHeight))
 	{

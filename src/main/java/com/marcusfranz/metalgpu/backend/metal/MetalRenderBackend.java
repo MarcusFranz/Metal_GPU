@@ -93,7 +93,7 @@ public final class MetalRenderBackend implements RenderBackend
 	}
 
 	@Override
-	public void renderFrame(int overlayColor, int[] uiPixels, int uiWidth, int uiHeight, boolean useStagedUiUpload,
+	public void renderFrame(int overlayColor, int skyboxColor, int[] uiPixels, int uiWidth, int uiHeight, boolean useStagedUiUpload,
 		boolean sceneTestTriangleEnabled, boolean forceClearOverlayColor,
 		boolean nativeDepthTestEnabled, boolean nativeAlphaPassEnabled, boolean nativeUiKeyBlackCompositeEnabled,
 		boolean nativeHardwareRayTracingEnabled,
@@ -106,7 +106,7 @@ public final class MetalRenderBackend implements RenderBackend
 			throw new RenderBackendException("Metal backend is not initialized");
 		}
 
-		MetalBridge.clearPresent(backendHandle, overlayColor, uiPixels, uiWidth, uiHeight, useStagedUiUpload,
+		MetalBridge.clearPresent(backendHandle, overlayColor, skyboxColor, uiPixels, uiWidth, uiHeight, useStagedUiUpload,
 			sceneTestTriangleEnabled, forceClearOverlayColor,
 			nativeDepthTestEnabled, nativeAlphaPassEnabled, nativeUiKeyBlackCompositeEnabled,
 			nativeHardwareRayTracingEnabled,
