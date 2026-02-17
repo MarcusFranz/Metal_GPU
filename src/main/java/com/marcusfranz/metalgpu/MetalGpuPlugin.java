@@ -192,8 +192,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private boolean loggedProofOverlayNotice;
 	private boolean loggedSolidColorTestNotice;
 	private boolean loggedStartupEnvOverrides;
-	private boolean preSceneVisibleTilesAvailable;
-	private Set<Integer> preSceneVisibleTiles = Collections.emptySet();
+	private boolean preSceneHideRoofIdsAvailable;
+	private Set<Integer> preSceneHideRoofIds = Collections.emptySet();
+	private long preSceneHideRoofIdsSerial;
+	private long preSceneHideRoofIdsTimestampNanos;
+	private long preSceneHideRoofIdsFrameMarker;
+	private long lastConsumedPreSceneHideRoofIdsSerial;
 	private long preSceneDrawCallbackCount;
 	private long drawPassCallbackCount;
 	private long drawZoneOpaqueCallbackCount;
@@ -264,7 +268,6 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 	private final float[] nativeStaticObjectFaceUvScratch = new float[6];
 	private final HashMap<Integer, Integer> nativeTerrainTextureSlotCache = new HashMap<>();
 	private final HashMap<Integer, int[]> nativeTerrainTextureSliceCache = new HashMap<>();
-	private final HashMap<Integer, Boolean> nativeTerrainTextureCutoutCache = new HashMap<>();
 	private int[] nativeTerrainTextureAtlasPixels = new int[0];
 	private int nativeTerrainTextureSliceCount;
 	private int nativeTerrainTextureAtlasVersion = 1;
@@ -311,8 +314,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		nextNativeStaticObjectZoneCacheLogNanos = 0L;
 		nextRoofVisibilityLogNanos = 0L;
 		loggedStartupEnvOverrides = false;
-		preSceneVisibleTilesAvailable = false;
-		preSceneVisibleTiles = Collections.emptySet();
+			preSceneHideRoofIdsAvailable = false;
+			preSceneHideRoofIds = Collections.emptySet();
+			preSceneHideRoofIdsSerial = 0L;
+			preSceneHideRoofIdsTimestampNanos = 0L;
+			preSceneHideRoofIdsFrameMarker = 0L;
+			lastConsumedPreSceneHideRoofIdsSerial = 0L;
 		callbackFlags = 0;
 		menuWalkInteractionCount = 0L;
 		dirtyZones.clear();
@@ -394,8 +401,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 					nextNativeSceneWarmupLogNanos = 0L;
 					nextNativeStaticObjectZoneCacheLogNanos = 0L;
 					nextRoofVisibilityLogNanos = 0L;
-					preSceneVisibleTilesAvailable = false;
-					preSceneVisibleTiles = Collections.emptySet();
+						preSceneHideRoofIdsAvailable = false;
+						preSceneHideRoofIds = Collections.emptySet();
+						preSceneHideRoofIdsSerial = 0L;
+						preSceneHideRoofIdsTimestampNanos = 0L;
+						preSceneHideRoofIdsFrameMarker = 0L;
+						lastConsumedPreSceneHideRoofIdsSerial = 0L;
 					dirtyZones.clear();
 					dirtyZoneGeneration.clear();
 					nativeStaticObjectZoneCache.clear();
@@ -823,11 +834,14 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 
 	@Override
 	public void preSceneDraw(Scene scene, float cameraX, float cameraY, float cameraZ, float pitch, float yaw,
-		int cameraPitch, int cameraYaw, int renderFlags, Set<Integer> visibleTiles)
+		int cameraPitch, int cameraYaw, int renderFlags, Set<Integer> hideRoofIds)
 	{
 		preSceneDrawCallbackCount++;
-		preSceneVisibleTilesAvailable = visibleTiles != null;
-		preSceneVisibleTiles = visibleTiles != null ? new HashSet<>(visibleTiles) : Collections.emptySet();
+		preSceneHideRoofIdsAvailable = hideRoofIds != null;
+		preSceneHideRoofIds = hideRoofIds != null ? new HashSet<>(hideRoofIds) : Collections.emptySet();
+		preSceneHideRoofIdsSerial++;
+		preSceneHideRoofIdsTimestampNanos = System.nanoTime();
+		preSceneHideRoofIdsFrameMarker = proofOverlayFrameCounter + 1L;
 	}
 
 	@Override
@@ -3167,13 +3181,14 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		int cursor, int triangleBudget)
 	{
 		if (sceneTiles == null || plane < 0 || plane >= sceneTiles.length || viewportWidth < 1 || viewportHeight < 1
-			|| sceneWidth < 1 || sceneHeight < 1 || triangleBudget <= 0 || !preSceneVisibleTilesAvailable || preSceneVisibleTiles == null)
+			|| sceneWidth < 1 || sceneHeight < 1 || triangleBudget <= 0 || !isPreSceneRoofDataFresh())
 		{
-			roofFallbackDisabled = !preSceneVisibleTilesAvailable;
+			roofFallbackDisabled = !preSceneHideRoofIdsAvailable;
 			return new StaticObjectBuildStats(cursor);
 		}
 
 		roofFallbackDisabled = false;
+		lastConsumedPreSceneHideRoofIdsSerial = preSceneHideRoofIdsSerial;
 
 		StaticObjectBuildStats totalRoofStats = appendNativeStaticObjectMeshes(
 			scene, sceneTiles, plane, sceneWidth, sceneHeight, textureProvider,
@@ -3188,7 +3203,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			focusSceneX, focusSceneY, cullRadius,
 			cameraX, cameraY, cameraZ,
 			sinYaw, cosYaw, sinPitch, cosPitch,
-			cursor, Integer.MAX_VALUE, preSceneVisibleTiles, true);
+			cursor, Integer.MAX_VALUE, preSceneHideRoofIds, true);
 
 		int totalRoofTriangles = totalRoofStats.triangleCount;
 		int visibleRoofTriangles = visibleRoofStats.triangleCount;
@@ -3212,7 +3227,7 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 			focusSceneX, focusSceneY, cullRadius,
 			cameraX, cameraY, cameraZ,
 			sinYaw, cosYaw, sinPitch, cosPitch,
-			cursor, roofBudget, preSceneVisibleTiles, false);
+			cursor, roofBudget, preSceneHideRoofIds, false);
 		emittedRoofTriangles = roofStats.triangleCount;
 		skippedRoofTriangles = Math.max(0, skippedRoofTriangles + (visibleRoofTriangles - emittedRoofTriangles));
 		return roofStats;
@@ -3265,12 +3280,12 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 
 			for (int y = minY; y <= maxRingY && stats.triangleCount < triangleBudget; y++)
 			{
-				for (int x = minX; x <= maxRingX; x++)
-				{
-					if (visibleTiles != null && !isRoofTileVisible(visibleTiles, x, y))
+					for (int x = minX; x <= maxRingX; x++)
 					{
-						continue;
-					}
+						if (!shouldRenderRoofTile(scene, plane, visibleTiles, x, y))
+						{
+							continue;
+						}
 					stats = appendStaticObjectsFromSceneTile(stats, planeTiles, x, y,
 						viewportWidth, viewportHeight, viewportXOffset, viewportYOffset,
 						invViewportWidth, invViewportHeight,
@@ -3568,25 +3583,45 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		nextRoofVisibilityLogNanos = now + ROOF_VISIBILITY_LOG_THROTTLE_NS;
 	}
 
-	private boolean isRoofTileVisible(Set<Integer> visibleTiles, int tileX, int tileY)
+	private boolean isPreSceneRoofDataFresh()
 	{
-		if (visibleTiles == null)
+		if (!preSceneHideRoofIdsAvailable || preSceneHideRoofIds == null || preSceneHideRoofIdsSerial <= 0L)
 		{
 			return false;
 		}
 
-		int packedTile = makePackedRoofTileCoordinate(tileX, tileY);
-		if (visibleTiles.contains(packedTile))
+		if (preSceneHideRoofIdsFrameMarker != proofOverlayFrameCounter)
 		{
-			return true;
+			return false;
 		}
 
-		return visibleTiles.contains((tileX & 0xFF) | ((tileY & 0xFF) << 8));
+		if (preSceneHideRoofIdsTimestampNanos <= 0L || preSceneHideRoofIdsTimestampNanos > System.nanoTime())
+		{
+			return false;
+		}
+
+		return preSceneHideRoofIdsSerial != lastConsumedPreSceneHideRoofIdsSerial;
 	}
 
-	private static int makePackedRoofTileCoordinate(int tileX, int tileY)
+	private boolean shouldRenderRoofTile(Scene scene, int roofPlane, Set<Integer> hideRoofIds, int tileX, int tileY)
 	{
-		return (tileX & 0x7F) | ((tileY & 0x7F) << 7);
+		int rid = 0;
+		int[][][] roofs = scene != null ? scene.getRoofs() : null;
+		if (roofs != null && roofPlane > 0 && roofPlane - 1 < roofs.length)
+		{
+			int[][] roofPlaneRids = roofs[roofPlane - 1];
+			if (roofPlaneRids != null
+				&& tileX >= 0 && tileX < roofPlaneRids.length)
+			{
+				int[] roofPlaneYRow = roofPlaneRids[tileX];
+				if (roofPlaneYRow != null && tileY >= 0 && tileY < roofPlaneYRow.length)
+				{
+					rid = roofPlaneYRow[tileY];
+				}
+			}
+		}
+
+		return rid <= 0 || (hideRoofIds != null && !hideRoofIds.contains(rid));
 	}
 
 	private StaticObjectBuildStats appendStaticObjectsFromSceneTile(StaticObjectBuildStats stats, Tile[][] planeTiles, int x, int y,
@@ -3940,15 +3975,13 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 				int textureId = faceTextures[face];
 				if (textureId >= 0)
 				{
-					float resolvedSlot = resolveNativeTextureSlotById(textureId, textureProvider);
-					if (resolvedSlot > 0f)
-					{
-						boolean alphaCutoutTexture = allowAlphaCutoutTextures
-							&& isLikelyAlphaCutoutTexture(textureId, textureProvider);
-						textureSlot = alphaCutoutTexture ? -resolvedSlot : resolvedSlot;
-						texturedFace = true;
-					}
+				float resolvedSlot = resolveNativeTextureSlotById(textureId, textureProvider);
+				if (resolvedSlot > 0f)
+				{
+					textureSlot = resolvedSlot;
+					texturedFace = true;
 				}
+			}
 			}
 
 				int colorHslA = (faceColors1 != null && face < faceColors1.length) ? faceColors1[face] : -1;
@@ -5340,7 +5373,6 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		}
 
 		nativeTerrainTextureSlotCache.clear();
-		nativeTerrainTextureCutoutCache.clear();
 		nativeTerrainTextureSliceCount = 1; // slot 0 = white fallback
 		loggedNativeTerrainTextureAtlasFullNotice = false;
 
@@ -5493,77 +5525,6 @@ public class MetalGpuPlugin extends Plugin implements DrawCallbacks
 		}
 
 		return downsampled;
-	}
-
-	private boolean isLikelyAlphaCutoutTexture(int textureId, TextureProvider textureProvider)
-	{
-		if (textureProvider == null || textureId < 0)
-		{
-			return false;
-		}
-
-		Boolean cached = nativeTerrainTextureCutoutCache.get(textureId);
-		if (cached != null)
-		{
-			return cached;
-		}
-
-		int[] pixels = nativeTerrainTextureSliceCache.get(textureId);
-		if (pixels == null)
-		{
-			pixels = buildNativeTerrainTextureSlice(textureProvider, textureId);
-			if (pixels == null || pixels.length == 0)
-			{
-				nativeTerrainTextureCutoutCache.put(textureId, false);
-				return false;
-			}
-			nativeTerrainTextureSliceCache.put(textureId, pixels);
-		}
-
-		int nearBlack = 0;
-		int nearWhite = 0;
-		int vivid = 0;
-		int lowAlpha = 0;
-		for (int i = 0; i < pixels.length; i++)
-		{
-			int c = pixels[i];
-			int a = (c >>> 24) & 0xFF;
-			int r = (c >>> 16) & 0xFF;
-			int g = (c >>> 8) & 0xFF;
-			int b = c & 0xFF;
-
-			if (a < 32)
-			{
-				lowAlpha++;
-			}
-
-			int peak = Math.max(r, Math.max(g, b));
-			int valley = Math.min(r, Math.min(g, b));
-			int chroma = peak - valley;
-			boolean matteBlack = peak <= 14;
-			boolean matteWhite = valley >= 241 && chroma <= 20;
-			if (matteBlack)
-			{
-				nearBlack++;
-			}
-			else if (matteWhite)
-			{
-				nearWhite++;
-			}
-			else if (chroma >= 28)
-			{
-				vivid++;
-			}
-		}
-
-		float invTotal = 1f / (float) pixels.length;
-		float matteRatio = (nearBlack + nearWhite) * invTotal;
-		float vividRatio = vivid * invTotal;
-		float lowAlphaRatio = lowAlpha * invTotal;
-		boolean cutout = (lowAlphaRatio > 0.08f && vividRatio > 0.05f)
-			|| (matteRatio > 0.30f && vividRatio > 0.08f);
-		nativeTerrainTextureCutoutCache.put(textureId, cutout);
-		return cutout;
 	}
 
 	private boolean buildProjectedTerrainPreview()
