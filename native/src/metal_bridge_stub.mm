@@ -2264,7 +2264,8 @@ static bool EnsureSceneDepthResources(MetalContext *context, NSUInteger width, N
 	if (context->sceneDepthStencilState == nil)
 	{
 		MTLDepthStencilDescriptor *depthDescriptor = [[MTLDepthStencilDescriptor alloc] init];
-		depthDescriptor.depthCompareFunction = MTLCompareFunctionGreaterEqual;
+		// RuneLite GPU parity: reversed depth with strict "greater" compare (GL_GREATER).
+		depthDescriptor.depthCompareFunction = MTLCompareFunctionGreater;
 		depthDescriptor.depthWriteEnabled = YES;
 		id<MTLDepthStencilState> depthState = [context->device newDepthStencilStateWithDescriptor:depthDescriptor];
 		[depthDescriptor release];
@@ -2279,7 +2280,8 @@ static bool EnsureSceneDepthResources(MetalContext *context, NSUInteger width, N
 	if (context->sceneDepthReadOnlyStencilState == nil)
 	{
 		MTLDepthStencilDescriptor *depthDescriptor = [[MTLDepthStencilDescriptor alloc] init];
-		depthDescriptor.depthCompareFunction = MTLCompareFunctionGreaterEqual;
+		// Match the main depth compare function for read-only depth-tested passes.
+		depthDescriptor.depthCompareFunction = MTLCompareFunctionGreater;
 		depthDescriptor.depthWriteEnabled = NO;
 		id<MTLDepthStencilState> depthState = [context->device newDepthStencilStateWithDescriptor:depthDescriptor];
 		[depthDescriptor release];

@@ -14,6 +14,8 @@ SKIP_BUILD="${METAL_AUTOLOOP_SKIP_BUILD:-0}"
 FORCE_SOLID_TEST="${METAL_AUTOLOOP_FORCE_SOLID_TEST:-0}"
 EXPECT_SCENE_PAYLOAD="${METAL_AUTOLOOP_EXPECT_SCENE_PAYLOAD:-1}"
 METAL_DYLIB_PATH="${METAL_DYLIB:-${ROOT_DIR}/native/src/librunelite_metal.dylib}"
+EXPERIMENTAL_GPU_FLAGS="${METAL_AUTOLOOP_EXPERIMENTAL_GPU_FLAGS:-}"
+REQUIRE_CALLBACK_ACTIVITY="${METAL_AUTOLOOP_REQUIRE_CALLBACK_ACTIVITY:-0}"
 
 if [[ "${MODE}" != "--once" && "${MODE}" != "--watch" ]]; then
 	echo "Usage: $0 [--once|--watch]"
@@ -117,16 +119,33 @@ run_cycle() {
 	reject_log_pattern "${smoke_log}" "Failed to initialize backend|RenderBackendException|UnsatisfiedLinkError" \
 		"Smoke harness reported backend/link failure" || return 1
 
+	run_runelite() {
+		local log_file="$1"
+		local run_seconds="$2"
+		local solid_mode="$3"
+		local -a run_env=(
+			"METAL_DYLIB=${METAL_DYLIB_PATH}"
+			"RUNELITE_METAL_SCENE_BASELINE=0"
+		)
+		if [[ "${solid_mode}" == "1" ]]; then
+			run_env+=("RUNELITE_METAL_SOLID_TEST=1")
+		else
+			run_env+=("RUNELITE_METAL_SOLID_TEST=0")
+		fi
+		if [[ -n "${EXPERIMENTAL_GPU_FLAGS}" ]]; then
+			run_env+=("RUNELITE_METAL_EXPERIMENTAL_GPU_FLAGS=${EXPERIMENTAL_GPU_FLAGS}")
+		fi
+
+		run_with_timeout "${run_seconds}" "${log_file}" \
+			env "${run_env[@]}" ./gradlew runMetal --no-daemon
+	}
+
 	if [[ "${FORCE_SOLID_TEST}" == "1" ]]; then
 		echo "Run: RuneLite solid-test mode (${RUNELITE_SECONDS}s)"
-		run_with_timeout "${RUNELITE_SECONDS}" "${runelite_log}" \
-			env METAL_DYLIB="${METAL_DYLIB_PATH}" RUNELITE_METAL_SOLID_TEST=1 RUNELITE_METAL_SCENE_BASELINE=0 \
-				./gradlew runMetal --no-daemon
+		run_runelite "${runelite_log}" "${RUNELITE_SECONDS}" "1"
 	else
 		echo "Run: RuneLite scene mode (${RUNELITE_SECONDS}s)"
-		run_with_timeout "${RUNELITE_SECONDS}" "${runelite_log}" \
-			env METAL_DYLIB="${METAL_DYLIB_PATH}" RUNELITE_METAL_SOLID_TEST=0 RUNELITE_METAL_SCENE_BASELINE=0 \
-				./gradlew runMetal --no-daemon
+		run_runelite "${runelite_log}" "${RUNELITE_SECONDS}" "0"
 	fi
 
 	require_log_pattern "${runelite_log}" "Renderer takeover enabled" "Renderer takeover not enabled" || return 1
@@ -157,6 +176,25 @@ run_cycle() {
 	if [[ "${FORCE_SOLID_TEST}" != "1" && "${EXPECT_SCENE_PAYLOAD}" == "1" ]]; then
 		if [[ -z "${scene_vtx}" || "${scene_vtx}" == "0" ]]; then
 			echo "FAIL: sceneVtx was zero in scene-mode heartbeat"
+			return 1
+		fi
+	fi
+
+	if [[ "${REQUIRE_CALLBACK_ACTIVITY}" == "1" ]]; then
+		require_log_pattern "${runelite_log}" "callbackMode=callback" \
+			"Callback mode was not active during run" || return 1
+		local pre_scene_max
+		pre_scene_max="$(rg "Metal GPU scene callback summary" "${runelite_log}" \
+			| sed -nE 's/.*preSceneDraw=([0-9]+).*/\1/p' \
+			| sort -nr | head -n 1)"
+		local draw_pass_max
+		draw_pass_max="$(rg "Metal GPU scene callback summary" "${runelite_log}" \
+			| sed -nE 's/.*drawPass=([0-9]+).*/\1/p' \
+			| sort -nr | head -n 1)"
+		pre_scene_max="${pre_scene_max:-0}"
+		draw_pass_max="${draw_pass_max:-0}"
+		if (( pre_scene_max <= 0 || draw_pass_max <= 0 )); then
+			echo "FAIL: callback activity missing (preSceneDraw=${pre_scene_max} drawPass=${draw_pass_max})"
 			return 1
 		fi
 	fi

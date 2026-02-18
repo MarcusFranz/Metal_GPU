@@ -114,8 +114,8 @@ public final class MetalBridgeSmokeMain
 				resizeIfNeeded(canvas, false);
 				frameCounter++;
 				int color = nextSolidColor(frameCounter);
-				MetalBridge.clearPresent(backendHandle, color, null, 0, 0, false, false, true,
-					true, true, true, false, null, null, 0, null, 0, 0);
+					MetalBridge.clearPresent(backendHandle, color, color, null, 0, 0, false, false, true,
+						true, true, true, false, null, null, 0, null, 0, 0);
 			});
 			timer.setRepeats(true);
 			timer.start();
